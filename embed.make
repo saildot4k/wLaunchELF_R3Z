@@ -665,6 +665,13 @@ $(EE_ASM_DIR)ps2ftpd_irx.s: iop/ps2ftpd.irx | $(EE_ASM_DIR)
 $(EE_ASM_DIR)ps2netfs_irx.s: $(PS2SDK)/iop/irx/ps2netfs.irx | $(EE_ASM_DIR)
 	$(BIN2S) $< $@ ps2netfs_irx
 
+# usmb2's SMB2/3 file system driver, built from usmb2 with
+# `make -f Makefile.ps2iop`. Override to use another build.
+USMB2MAN_IRX ?= iop/__precompiled/usmb2man.irx
+
+$(EE_ASM_DIR)usmb2man_irx.s: $(USMB2MAN_IRX) | $(EE_ASM_DIR)
+	$(BIN2S) $< $@ usmb2man_irx
+
 $(EE_ASM_DIR)ps2host_irx.s: iop/ps2host.irx | $(EE_ASM_DIR)
 	$(BIN2S) $< $@ ps2host_irx
 endif
