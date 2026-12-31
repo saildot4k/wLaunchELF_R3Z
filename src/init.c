@@ -1,5 +1,6 @@
 #include "launchelf.h"
 #include "init.h"
+#include "hdd_format.h"
 #include "main_startup.h"
 #include "psx_remote.h"
 #include <unistd.h>
@@ -65,8 +66,10 @@ IMPORT_BIN2C(ds34usb_irx);
 IMPORT_BIN2C(ds34bt_irx);
 #endif
 
-#ifdef DVRP
+#if defined(DVRP) || !defined(EXFAT)
 IMPORT_BIN2C(ps2atad_irx);
+#endif
+#ifdef DVRP
 IMPORT_BIN2C(dvrdrv_irx);
 IMPORT_BIN2C(dvrfile_irx);
 IMPORT_BIN2C(dvrmisc_irx);
@@ -175,8 +178,10 @@ static u8 have_mmce = 0;
 static u8 have_mx4sio = 0;
 #endif
 
-#ifdef DVRP
+#if defined(DVRP) || !defined(EXFAT)
 static u8 have_ps2atad = 0;
+#endif
+#ifdef DVRP
 static u8 have_dvrdrv = 0;
 static u8 have_dvrfile = 0;
 static u8 have_dvrmisc = 0;
@@ -290,7 +295,6 @@ static int loadAtaBlockDriver(void);
 static void pauseAfterAtaBlockDriverLoad(void);
 #endif
 #ifdef DVRP
-static int load_ps2atad_stack(void) __attribute__((unused));
 static void switchPsxHddDriverStack(int use_dvr_stack);
 #endif
 #ifdef DS34
@@ -522,7 +526,7 @@ static int load_ps2hdd_stack(int with_ata_bd)
 		dev9_ready = ps2dev9_loaded;
 #endif
 #ifndef EXFAT
-	(void)with_ata_bd;
+	with_ata_bd = 0;
 #endif
 	if (!dev9_ready) {
 		load_ps2dev9();
@@ -532,6 +536,15 @@ static int load_ps2hdd_stack(int with_ata_bd)
 		}
 	}
 
+#if defined(DVRP) || !defined(EXFAT)
+	// DESR repartitioning needs ATAD alone across the geometry change.
+	if (!with_ata_bd && !have_ps2atad) {
+		ID = SifExecModuleBuffer(ps2atad_irx, size_ps2atad_irx, 0, NULL, &ret);
+		have_ps2atad = (ID >= 0 && ret >= 0 && ret != 1);
+		if (!have_ps2atad)
+			return 0;
+	}
+#endif
 	if (!have_ps2hdd) {
 		ID = SifExecModuleBuffer(STORAGE_IRX(ps2hdd_irx), sizeof(hddarg), hddarg, &ret);
 		DPRINTF(" [PS2HDD]: ID=%d, ret=%d\n", ID, ret);
@@ -550,62 +563,6 @@ static int load_ps2hdd_stack(int with_ata_bd)
 //------------------------------
 //endfunc load_ps2hdd_stack
 //---------------------------------------------------------------------------
-#ifdef DVRP
-static int __attribute__((unused)) load_ps2atad_stack(void)
-{
-	int ret, ID __attribute__((unused));
-	static char hddarg[] = "-o"
-	                       "\0"
-	                       "4"
-	                       "\0"
-	                       "-n"
-	                       "\0"
-	                       "20";
-	static char pfsarg[] = "-m"
-	                       "\0"
-	                       "4"
-	                       "\0"
-	                       "-o"
-	                       "\0"
-	                       "10"
-	                       "\0"
-	                       "-n"
-	                       "\0"
-	                       "40";
-
-	load_ps2dev9();
-	if (!ps2dev9_loaded) {
-		DPRINTF(" [ATAD]: skipping load because DEV9 failed to initialize\n");
-		return 0;
-	}
-
-	if (!have_ps2atad) {
-		ID = SifExecModuleBuffer(ps2atad_irx, size_ps2atad_irx, 0, NULL, &ret);
-		DPRINTF(" [PS2ATAD]: ID=%d, ret=%d\n", ID, ret);
-		have_ps2atad = (ID >= 0 && ret >= 0);
-	}
-	if (!have_ps2atad)
-		return 0;
-
-	if (!have_ps2hdd) {
-		ID = SifExecModuleBuffer(ps2hdd_irx, size_ps2hdd_irx, sizeof(hddarg), hddarg, &ret);
-		DPRINTF(" [PS2HDD]: ID=%d, ret=%d\n", ID, ret);
-		have_ps2hdd = (ID >= 0 && ret >= 0);
-	}
-	if (have_ps2hdd && !have_ps2fs) {
-		ID = SifExecModuleBuffer(ps2fs_irx, size_ps2fs_irx, sizeof(pfsarg), pfsarg, &ret);
-		DPRINTF(" [PS2FS]: ID=%d, ret=%d\n", ID, ret);
-		have_ps2fs = (ID >= 0 && ret >= 0);
-	}
-	if (have_ps2hdd && have_ps2fs)
-		prepareDev9Poweroff();
-
-	return (have_ps2hdd && have_ps2fs);
-}
-//------------------------------
-//endfunc load_ps2atad_stack
-//---------------------------------------------------------------------------
-#endif
 IMPORT_BIN2C(secrsif_irx);
 IMPORT_BIN2C(exploit_ioprp_img);
 int loadSecrSifModule(void)
@@ -819,7 +776,7 @@ static int loadDvrDriver(void)
 	return have_dvrdrv;
 }
 
-int loadPsxRemoteModules(void)
+static int loadDvrControl(void)
 {
 	int id, ret = -1;
 
@@ -833,7 +790,15 @@ int loadPsxRemoteModules(void)
 		id = SifExecModuleBuffer(dvrmisc_irx, size_dvrmisc_irx, 0, NULL, &ret);
 		have_dvrmisc = (id >= 0 && ret >= 0 && ret != 1);
 	}
-	if (have_dvrmisc && !have_rmmanx) {
+	return have_dvrmisc;
+}
+
+int loadPsxRemoteModules(void)
+{
+	int id, ret = -1;
+	if (!loadDvrControl())
+		return 0;
+	if (!have_rmmanx) {
 		id = SifExecModuleBuffer(rmmanx_irx, size_rmmanx_irx, 0, NULL, &ret);
 		have_rmmanx = (id >= 0 && ret >= 0 && ret != 1);
 	}
@@ -1488,6 +1453,83 @@ static void resetRuntimeDeviceState(int show_status)
 	startKbd();
 }
 
+#if defined(DVRP) && !defined(NO_IOP_RESET)
+/* pcm720's psxrepart uses OSDCNF's PSX-specific RPC 0x2f. The SDK's
+ * sceCdNoticeGameStart uses a different request and reply layout. */
+static int enterPsxMode(void)
+{
+	extern int _CdCheckSCmd(int cmd), sCmdSemaId;
+	extern SifRpcClientData_t clientSCmd;
+	extern u8 sCmdSendBuff[], sCmdRecvBuff[];
+	int result = -ETIMEDOUT;
+
+	SifInitRpc(0);
+	while (!SifIopReset("rom0:UDNL rom0:OSDCNF", 0)) {}
+	while (!SifIopSync()) {}
+	SifInitRpc(0);
+	sceCdInit(SCECdINoD);
+	for (int retry = 0; retry < 100; retry++) {
+		if (_CdCheckSCmd(0x2f)) {
+			memset(sCmdSendBuff, 0, 4);
+			int rc = SifCallRpc(&clientSCmd, 0x2f, 0, sCmdSendBuff, 4, sCmdRecvBuff, 8, NULL, NULL);
+			volatile u32 *reply = (volatile u32 *)UNCACHED_SEG(sCmdRecvBuff);
+			if (rc >= 0 && reply[0] && !(reply[1] & 0x80)) result = 0;
+			SignalSema(sCmdSemaId);
+			if (!result) break;
+		}
+		DelayThread(100000);
+	}
+	sceCdInit(SCECdEXIT);
+	return result;
+}
+
+/* Use ATAD alone for both sides of the boundary change. Never issue
+ * DEV9OFF or IDLE against the old disk geometry after SETMAXLBA28. */
+int resetPsxFormatIop(int reload)
+{
+	int result = 0;
+	if (!console_is_PSX)
+		return -ENODEV;
+#ifdef DS34
+	stopDs34Input();
+#endif
+	closeKeyboardIfOpened();
+	stopConsoleServices();
+	if (have_cdvd)
+		sceCdInit(SCECdEXIT);
+	fileXioExit();
+	SifLoadFileExit();
+	clearIopModuleState();
+	if (!reload) {
+		resetUsbHostControllerBeforeIopReset();
+		result = enterPsxMode();
+	}
+	Reset();
+	if (!result) {
+		setupPowerOff();
+		if (load_ps2hdd_stack(0)) {
+			have_HDD_modules = 1;
+			block_storage_stack_mode |= BLOCK_STACK_HDD;
+			if (!loadDvrControl() || !loadDVRPHddModules())
+				result = -EIO;
+		} else {
+			result = -EIO;
+		}
+	}
+	if (!result && reload && (SifLoadModule("rom0:PFLASH", 0, NULL) < 0 ||
+	                          SifLoadModule("rom0:PXFROMMAN", 0, NULL) < 0))
+		result = -EIO;
+	// A configured keyboard map can mount storage during initialization.
+#ifdef DS34
+	loadDs34InputModules();
+#endif
+	if (!setupPad() && !reload && !result)
+		result = -EIO;
+	clearPadPressState();
+	return result;
+}
+#endif
+
 void rebootIopAndReloadCoreStack(void)
 {
 	resetRuntimeDeviceState(TRUE);
@@ -1864,6 +1906,8 @@ void closeAllAndPoweroff(void)
 
 void pollPowerOff(void)
 {
+	if (hddFormatInProgress())
+		return;
 	if ((powerRpcReady || psxPowerHandler) && (psxRemotePowerPressed() || powerRequested)) {
 		powerRequested = 0;
 #ifdef FTP_SERVER
@@ -2170,8 +2214,10 @@ static void clearIopModuleState(void)
 #endif
 	have_secrsif = 0;
 	have_exploit_signer_iop = 0;
-#ifdef DVRP
+#if defined(DVRP) || !defined(EXFAT)
 	have_ps2atad = 0;
+#endif
+#ifdef DVRP
 	have_dvrdrv = 0;
 	have_dvrfile = 0;
 	have_dvrmisc = 0;

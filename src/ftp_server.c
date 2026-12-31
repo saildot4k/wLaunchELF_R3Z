@@ -49,11 +49,11 @@ static int startModule(const char *name, u8 *image, int size, const char *args, 
 {
 	int id, result = -1;
 
-	snprintf(message, MAX_PATH, "FTP: starting %s...", name);
+	snprintf(message, MAX_PATH, LNG(FTP_Module_Start), name);
 	drawMsg(message);
 	id = SifExecModuleBuffer(image, size, len, args, &result);
 	if (id < 0 || result != 0) {
-		snprintf(message, MAX_PATH, "FTP: %s failed (ID %d, result %d).", name, id, result);
+		snprintf(message, MAX_PATH, LNG(FTP_Module_Error), name, id, result);
 		return 0;
 	}
 	return 1;
@@ -66,7 +66,7 @@ static int startFtp(char *message)
 	int devices = prepareFtpDevices();
 
 	if (devices < 0) {
-		snprintf(message, MAX_PATH, "FTP: DEV9 could not start.");
+		snprintf(message, MAX_PATH, "%s", LNG(FTP_DEV9_Error));
 		return 0;
 	}
 	if (devices & FTP_NO_HDD) {
@@ -89,9 +89,9 @@ static int startFtp(char *message)
 	    !startModule("PS2FTPD", ps2ftpd_irx, size_ps2ftpd_irx, args, len, message))
 		return 0;
 
-	drawMsg("FTP: connecting to server...");
+	drawMsg(LNG(FTP_Connecting));
 	if (!bindFtp()) {
-		snprintf(message, MAX_PATH, "FTP: control service did not respond.");
+		snprintf(message, MAX_PATH, "%s", LNG(FTP_No_Response));
 		return 0;
 	}
 	message[0] = '\0';
@@ -128,25 +128,24 @@ static void formatCommand(char *line, size_t size, const LsFtpCommand *command)
 
 static void drawFtpPanel(int stopping)
 {
-	char lines[LS_FTP_HISTORY_COUNT][64], panel[640], progress[64] = "";
+	char lines[LS_FTP_HISTORY_COUNT][64], panel[640], address[96], activity[96], tooltip[96], progress[64] = "";
 	u64 bytes = ((u64)status.bytes_high << 32) | status.bytes_low;
 
 	for (int i = 0; i < LS_FTP_HISTORY_COUNT; i++)
 		formatCommand(lines[i], sizeof(lines[i]), &status.history[i]);
 	if (!lines[0][0])
-		strcpy(lines[0], status.clients ? "Waiting for a command" : "Waiting for a connection");
+		snprintf(lines[0], sizeof(lines[0]), "%s", status.clients ? LNG(FTP_Wait_Command) : LNG(FTP_Wait_Connection));
 	if (status.transfers)
-		snprintf(progress, sizeof(progress), "Transferred: %llu KB", (unsigned long long)(bytes / 1024));
-	snprintf(panel, sizeof(panel),
-	         "%s\n\nIP address: %-15s    Port: 21\n"
-	         "FTP clients: %d    Active transfers: %d\n\n"
-	         "Recent commands\n%s\n%s\n%s\n%s\n\n%s",
-	         stopping ? "Stopping FTP" : "FTP server running", ip, status.clients, status.transfers,
+		snprintf(progress, sizeof(progress), LNG(FTP_Transferred), (unsigned long long)(bytes / 1024));
+	snprintf(address, sizeof(address), LNG(FTP_Address), ip);
+	snprintf(activity, sizeof(activity), LNG(FTP_Activity), status.clients, status.transfers);
+	snprintf(panel, sizeof(panel), "%s\n\n%s\n%s\n\n%s\n%s\n%s\n%s\n%s\n\n%s",
+	         stopping ? LNG(FTP_Stopping) : LNG(FTP_Running), address, activity, LNG(FTP_Recent),
 	         lines[0], lines[1], lines[2], progress,
-	         stopping ? "Closing files and connections..." : "Stop FTP to return to wLE-R3Z.");
+	         stopping ? LNG(FTP_Closing) : LNG(FTP_Return));
+	snprintf(tooltip, sizeof(tooltip), "\xff%c %s", swapKeys ? '0' : '1', LNG(FTP_Cancel));
 	clrScr(setting->color[COLOR_BACKGR]);
-	setScrTmp(power_off ? LNG(Powering_Off_Console) : "Anonymous FTP access - use a trusted LAN",
-	          stopping ? "" : (swapKeys ? "\xff" "0 Cancel / Stop FTP" : "\xff" "1 Cancel / Stop FTP"));
+	setScrTmp(power_off ? LNG(Powering_Off_Console) : LNG(FTP_Anonymous), stopping ? "" : tooltip);
 	nonDialog(panel);
 }
 #endif
@@ -154,7 +153,7 @@ static void drawFtpPanel(int stopping)
 void runFtpServer(char *message)
 {
 #ifdef NO_IOP_RESET
-	snprintf(message, MAX_PATH, "FTP Server requires IOP reset support.");
+	snprintf(message, MAX_PATH, "%s", LNG(FTP_Requires_Reset));
 #else
 	const u32 cancel = swapKeys ? PAD_CIRCLE : PAD_CROSS;
 	int stopping = 0;
@@ -163,7 +162,7 @@ void runFtpServer(char *message)
 	message[0] = '\0';
 	filerRootMcPollIdle();
 	getIpConfig();
-	drawMsg("Starting FTP Server...");
+	drawMsg(LNG(FTP_Starting));
 	session_active = 1;
 	if (!startFtp(message))
 		goto restore;
@@ -176,12 +175,12 @@ void runFtpServer(char *message)
 		int stop = !stopping && (cancel_pressed || power_off);
 		if (stop || Timer() >= next_poll) {
 			if (!ftpExchange(stop ? LS_FTP_STOP : LS_FTP_STATUS)) {
-				snprintf(message, MAX_PATH, "Lost communication with FTP Server.");
+				snprintf(message, MAX_PATH, "%s", LNG(FTP_Lost));
 				break;
 			}
 			if (status.state == LS_FTP_STOPPED) {
 				if (status.error < 0)
-					snprintf(message, MAX_PATH, "FTP could not close a file or partition.");
+					snprintf(message, MAX_PATH, "%s", LNG(FTP_Close_Error));
 				break;
 			}
 			stopping = status.state == LS_FTP_STOPPING;

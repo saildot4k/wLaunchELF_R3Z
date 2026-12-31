@@ -533,7 +533,7 @@ static int LaunchNeutrinoIso(const char *iso_path, char *message, size_t message
 	if (!isIsoLaunchPath(iso_path))
 		return 0;
 	if (setting->disable_neutrino) {
-		snprintf(message, message_size, "NEUTRINO support is disabled.");
+		snprintf(message, message_size, "%s", LNG(Launch_NEUTRINO_Disabled));
 		return 1;
 	}
 
@@ -543,7 +543,7 @@ static int LaunchNeutrinoIso(const char *iso_path, char *message, size_t message
 	}
 
 	if (!prepareNeutrinoMediaPath(iso_path, iso_arg, &allow_dev9)) {
-		snprintf(message, message_size, "Cannot resolve ISO path: %s", iso_path);
+		snprintf(message, message_size, LNG(Launch_ISO_Error), iso_path);
 		return 1;
 	}
 	if (!showNeutrinoLaunchOptions(iso_path, allow_dev9, &options)) {
@@ -711,7 +711,7 @@ Recurse_for_ESR:  //Recurse here for PS2Disc command with ESR disc
 
 	if (IsPopstarterVcdPath(path)) {
 		if (setting->disable_popstarter) {
-			snprintf(ctx->main_msg, MAX_PATH, "POPSTARTER support is disabled.");
+			snprintf(ctx->main_msg, MAX_PATH, "%s", LNG(Launch_POPSTARTER_Disabled));
 			return;
 		}
 		LaunchPopstarterVcd(path, ctx->main_msg, MAX_PATH);
@@ -723,21 +723,21 @@ Recurse_for_ESR:  //Recurse here for PS2Disc command with ESR disc
 	if (IsEmberDiscImagePath(path)) {
 		LaunchArgsClear();
 		if (setting->disable_ember) {
-			snprintf(ctx->main_msg, MAX_PATH, "EMBER support is disabled.");
+			snprintf(ctx->main_msg, MAX_PATH, "%s", LNG(Launch_Ember_Disabled));
 			return;
 		}
 		if (PrepareEmberLaunch(path, ember_path, sizeof(ember_path),
 		                       ember_arg, sizeof(ember_arg), ctx->main_msg, MAX_PATH) < 0)
 			return;
 		if (BuildEmberArg0Path(ember_path, ember_arg0, sizeof(ember_arg0)) < 0) {
-			snprintf(ctx->main_msg, MAX_PATH, "Ember argv[0] path is too long: %s", ember_path);
+			snprintf(ctx->main_msg, MAX_PATH, LNG(Launch_Ember_Path), ember_path);
 			return;
 		}
 		if (LaunchArgsLoadFromBuffer(path, ember_arg, (int)strlen(ember_arg), ctx->main_msg, MAX_PATH) < 0)
 			return;
 		if (!rebootIopAndLoadDeviceStackForPath(path)) {
 			LaunchArgsClear();
-			snprintf(ctx->main_msg, MAX_PATH, "Unable to reload Ember device drivers: %s", path);
+			snprintf(ctx->main_msg, MAX_PATH, LNG(Launch_Ember_Drivers), path);
 			return;
 		}
 		snprintf(path, sizeof(path), "%s", ember_path);

@@ -135,6 +135,35 @@ The target receives the normal selected/handoff path as `argv[0]`, followed by t
 
 </details>
 
+### HDD formatting
+
+**HDD Status** shows the detected format. Press **L1** to see the driver status and the filesystems present on an APA-Jail drive. A standalone exFAT drive shows as formatted even when the APA driver reports `NO APA`. Browse its files under `ata0:/`.
+
+When HDD Manager opens, it checks the APA system partitions and the console HDD boot setting. The R1 menu dims actions that are unnecessary or unavailable. **Repair APA passwords** restores missing password pairs on `__net` and `__system` without reformatting. It leaves custom or partially set passwords untouched. **Enable HDD boot flag** enables and verifies HDD boot on a standard PS2. Both actions require confirmation.
+
+HDD Manager counts free APA space in 8 MiB units. **R1 → Create** offers 8 MiB, then 128 MiB, 256 MiB and larger sizes in 128 MiB steps. With 8 to 127 MiB free, only the 8 MiB option is available. The same choices apply when creating missing partitions during APA header injection.
+
+Open **HDD Manager → R1 → Format HDD**. Back up the drive first and unmount any virtual memory cards. Review the summary and confirm again to start. Both prompts default to Cancel. Keep power connected until the operation finishes.
+
+On a standard PS2, formatting erases **all data on hdd0**. The available layouts are
+
+- **APA** creates the standard PS2 partitions and uses the rest of the drive for APA.
+- **exFAT** creates one exFAT volume with 32 KiB clusters.
+- **APA-Jail A2** creates the PS2 system partitions, extra APA space in 128 MiB steps, a 32 MiB ext2 RECOVERY volume and an exFAT volume. The extra space defaults to zero. Reserve some if you plan to add APA partitions. RECOVERY contains a snapshot from format time. Later changes require a new backup.
+
+APA and APA-Jail set the standard partition passwords for `__mbr`, `__net` and `__system`. After a successful format, the app enables HDD boot on the console if needed and verifies the setting. If verification fails, the disk is still formatted. You must install boot software separately.
+
+The exFAT layouts require an exFAT build. Formatting requires IOP resets.
+
+On a **PSX DESR**, both options erase **all DVR recordings and data**. After choosing a partition layout, select the PS2 area size on the next screen. Left and Right change it by 1 GB, Down and Up or L1 and R1 by 10 GB, and L2 and R2 by 100 GB. The initial selection is 40 GB within the permitted range. Confirm the size to review the changes. The app queries DVRP for LBA48 support and uses the LBA28 limit if the command is unavailable.
+
+- **Keep default partitions** preserves partitions through `__common` and reserved `__` partitions. It deletes later user partitions. This option requires a compatible layout.
+- **Erase entire HDD** recreates the default PS2 partitions. You may need to reinstall the XMB.
+
+The formatter writes the restore flag to internal flash for XMB 2.x and returns to the PSX system menu. APA-Jail is unavailable on PSX.
+
+Adapted from [R3LaunchELF](https://github.com/saildot4k/R3LaunchELF/tree/b0e683efd9f6a18708b2c9152dd4e251125f8c1e) and pcm720's [psxrepart](https://github.com/pcm720/psxrepart) ([AFL-3.0](licenses/psxrepart-LICENSE.txt)).
+
 ### HDD APA header injection
 
 <details>

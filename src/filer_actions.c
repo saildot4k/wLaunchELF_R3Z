@@ -992,9 +992,9 @@ static int setMemoryCardFolderTimestamp(const char *path, const FILEINFO *file, 
 		mcSync(0, NULL, &result);
 
 	if (result == 0)
-		snprintf(message, MAX_PATH, "success, folder [%s] Mc Slot [%d].", folder_name, slot);
+		snprintf(message, MAX_PATH, LNG(Folder_Success), folder_name, slot);
 	else
-		snprintf(message, MAX_PATH, "error [%d], folder [%s] Mc Slot [%d].", result, folder_name, slot);
+		snprintf(message, MAX_PATH, LNG(Folder_Slot_Error), result, folder_name, slot);
 
 	return result;
 }
@@ -1009,12 +1009,12 @@ static int setHddCommonFolderTimestamp(const char *path, const FILEINFO *file, c
 		return -1;
 
 	if (!ensurePathDeviceStackReady(path) || getHddParty(path, NULL, party, hdddir) < 0) {
-		snprintf(message, MAX_PATH, "error, unable to access folder [%s].", file->name);
+		snprintf(message, MAX_PATH, LNG(Folder_Access), file->name);
 		return -1;
 	}
 	result = mountParty(party);
 	if (result < 0) {
-		snprintf(message, MAX_PATH, "error [%d], folder [%s].", result, file->name);
+		snprintf(message, MAX_PATH, LNG(Folder_Error), result, file->name);
 		return result;
 	}
 	hdddir[3] = result + '0';
@@ -1027,9 +1027,9 @@ static int setHddCommonFolderTimestamp(const char *path, const FILEINFO *file, c
 	result = fileXioChStat(hdddir, &stat, FIO_CST_CT | FIO_CST_AT | FIO_CST_MT);
 
 	if (result == 0)
-		snprintf(message, MAX_PATH, "success, folder [%s] timestamp updated.", file->name);
+		snprintf(message, MAX_PATH, LNG(Folder_Time), file->name);
 	else
-		snprintf(message, MAX_PATH, "error [%d], folder [%s].", result, file->name);
+		snprintf(message, MAX_PATH, LNG(Folder_Error), result, file->name);
 
 	return result;
 }
@@ -1106,7 +1106,7 @@ int time_manip_custom(const char *path, const FILEINFO *file, char *message)
 	reserve_tuna_date = isMemoryCardRootPath(path);
 	folder_count = loadCustomDateEditorFolders(path, timestamp_folders, timestamp_original);
 	if (folder_count <= 0) {
-		snprintf(message, MAX_PATH, "Unable to load folders.");
+		snprintf(message, MAX_PATH, "%s", LNG(Folder_Load_Error));
 		return -1;
 	}
 	for (i = 0; i < folder_count; i++) {
@@ -1186,15 +1186,15 @@ int time_manip_custom(const char *path, const FILEINFO *file, char *message)
 	}
 
 	if (failed > 0) {
-		snprintf(message, MAX_PATH, "%d folder timestamp(s) updated, %d failed.", updated, failed);
+		snprintf(message, MAX_PATH, LNG(Folder_Count_Error), updated, failed);
 		return updated > 0 ? 1 : -1;
 	}
 	if (updated == 0) {
-		snprintf(message, MAX_PATH, "No folder timestamps changed.");
+		snprintf(message, MAX_PATH, "%s", LNG(Folder_Unchanged));
 		return 0;
 	}
 
-	snprintf(message, MAX_PATH, "%d folder timestamp(s) updated.", updated);
+	snprintf(message, MAX_PATH, LNG(Folder_Count), updated);
 	return 1;
 }
 
@@ -1545,7 +1545,7 @@ static int time_manip_automatic(const char *path, int mode, char *message)
 
 	folder_count = loadCustomDateEditorFolders(path, timestamp_folders, timestamp_original);
 	if (folder_count <= 0) {
-		snprintf(message, MAX_PATH, "Unable to load folders.");
+		snprintf(message, MAX_PATH, "%s", LNG(Folder_Load_Error));
 		return -1;
 	}
 
@@ -1599,15 +1599,15 @@ static int time_manip_automatic(const char *path, int mode, char *message)
 	}
 
 	if (failed > 0) {
-		snprintf(message, MAX_PATH, "%d folder timestamp(s) updated, %d failed.", updated, failed);
+		snprintf(message, MAX_PATH, LNG(Folder_Count_Error), updated, failed);
 		return updated > 0 ? 1 : -1;
 	}
 	if (updated == 0) {
-		snprintf(message, MAX_PATH, "No folder timestamps changed.");
+		snprintf(message, MAX_PATH, "%s", LNG(Folder_Unchanged));
 		return 0;
 	}
 
-	snprintf(message, MAX_PATH, "%d folder timestamp(s) updated.", updated);
+	snprintf(message, MAX_PATH, LNG(Folder_Count), updated);
 	return 1;
 }
 
@@ -1641,7 +1641,7 @@ void make_title_cfg(const char *path, const FILEINFO *file, char *_msg0)
 	strcpy(new_title_cfg, path);
 	strcat(new_title_cfg, "title.cfg");
 	if ((fd = genOpen(new_title_cfg, FIO_O_CREAT | FIO_O_WRONLY | FIO_O_TRUNC)) < 0) {
-		snprintf(_msg0, MAX_PATH, "Error opening title.cfg");
+		snprintf(_msg0, MAX_PATH, "%s", LNG(Folder_Title_Error));
 		return;
 	} else {
 		genWrite(fd, title_cfg_buffer, strlen(title_cfg_buffer));

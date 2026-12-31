@@ -3,42 +3,42 @@
 
 static const struct {
 	int mode;
-	const char *label;
+	int label;
 } compatibility_options[] = {
-	{0, "Fast disc reads"},
-	{2, "Synchronous disc reads"},
-	{3, "Unhook system calls"},
-	{5, "Emulate dual-layer DVD"},
-	{7, "Fix game buffer overrun"}
+	{0, LANG_Neo_Fast},
+	{2, LANG_Neo_Sync},
+	{3, LANG_Neo_Unhook},
+	{5, LANG_Neo_DVD},
+	{7, LANG_Neo_Buffer}
 };
 
 static const struct {
 	const char *argument;
-	const char *label;
+	int label;
 } video_modes[] = {
-	{"", "Original (480i / 576i)"},
-	{"fp1", "240p / 288p (Auto PAL/NTSC)"},
-	{"fp2", "480p / 576p (Auto PAL/NTSC)"},
-	{"1080ix1", "1080i (Width x1)"},
-	{"1080ix2", "1080i (Width x2)"},
-	{"1080ix3", "1080i (Width x3)"}
+	{"", LANG_Neo_Original},
+	{"fp1", LANG_Neo_Auto_1},
+	{"fp2", LANG_Neo_Auto_2},
+	{"1080ix1", LANG_Neo_Width_1},
+	{"1080ix2", LANG_Neo_Width_2},
+	{"1080ix3", LANG_Neo_Width_3}
 };
 
-static const char *video_compatibility_modes[] = {
-	"Off",
-	"Field flipping 1 (GSM/OPL)",
-	"Field flipping 2",
-	"Field flipping 3"
+static const int video_compatibility_modes[] = {
+	LANG_Off,
+	LANG_Neo_Field_1,
+	LANG_Neo_Field_2,
+	LANG_Neo_Field_3
 };
 
 static const struct {
 	char *argument;
-	const char *label;
+	int label;
 } dev9_modes[] = {
-	{NULL, "Auto (Neutrino default)"},
-	{"-dev9=hide", "Hide HDD and network adapter"},
-	{"-dev9=share", "Share unused hardware"},
-	{"-dev9=online", "Online (experimental)"}
+	{NULL, LANG_Neo_Auto},
+	{"-dev9=hide", LANG_Neo_Hide},
+	{"-dev9=share", LANG_Neo_Share},
+	{"-dev9=online", LANG_Neo_Online}
 };
 
 enum {
@@ -179,27 +179,27 @@ int showNeutrinoLaunchOptions(const char *iso_path, int allow_dev9, NEUTRINO_LAU
 			snprintf(text, sizeof(text), "D-pad: %s  \xFF" "%c: %s  \xFF" "3: %s",
 			         LNG(Select), swapKeys ? '1' : '0', LNG(Change), LNG(Cancel));
 			setScrTmp(iso_path, text);
-			drawNeutrinoHeading("Game Compatibility", y);
+			drawNeutrinoHeading(LNG(Neo_Game), y);
 			for (i = 0; i < NEUTRINO_COMPAT_COUNT; i++) {
 				snprintf(text, sizeof(text), "[%c] %s",
 				         (options->game_compatibility & (1u << compatibility_options[i].mode)) ? 'X' : ' ',
-				         compatibility_options[i].label);
+				         Lang_String[compatibility_options[i].label].String);
 				drawNeutrinoOption(text, i, selection, x, y + (i + 1) * FONT_HEIGHT);
 			}
-			drawNeutrinoHeading("Video Modes", y + 7 * FONT_HEIGHT);
-			snprintf(text, sizeof(text), "Video Mode: < %s >", video_modes[options->video_mode].label);
+			drawNeutrinoHeading(LNG(Neo_Video_Modes), y + 7 * FONT_HEIGHT);
+			snprintf(text, sizeof(text), "%s: < %s >", LNG(Neo_Video), Lang_String[video_modes[options->video_mode].label].String);
 			drawNeutrinoOption(text, NEUTRINO_VIDEO_MODE, selection, x, y + 8 * FONT_HEIGHT);
-			snprintf(text, sizeof(text), "Video Compatibility: < %s >", video_compatibility_modes[options->video_compatibility]);
+			snprintf(text, sizeof(text), "%s: < %s >", LNG(Neo_Compatibility), Lang_String[video_compatibility_modes[options->video_compatibility]].String);
 			drawNeutrinoOption(text, NEUTRINO_VIDEO_COMPATIBILITY, selection, x, y + 9 * FONT_HEIGHT);
-			snprintf(text, sizeof(text), "Debug Colors: %s", options->debug_colors ? LNG(YES) : LNG(NO));
+			snprintf(text, sizeof(text), "%s: %s", LNG(Neo_Debug), options->debug_colors ? LNG(YES) : LNG(NO));
 			drawNeutrinoOption(text, NEUTRINO_DEBUG_COLORS, selection, x, y + 11 * FONT_HEIGHT);
-			snprintf(text, sizeof(text), "PS2 Logo: %s", options->logo ? LNG(YES) : LNG(NO));
+			snprintf(text, sizeof(text), "%s: %s", LNG(Neo_Logo), options->logo ? LNG(YES) : LNG(NO));
 			drawNeutrinoOption(text, NEUTRINO_LOGO, selection, x, y + 12 * FONT_HEIGHT);
 			if (allow_dev9) {
-				snprintf(text, sizeof(text), "DEV9: < %s >", dev9_modes[options->dev9_mode].label);
+				snprintf(text, sizeof(text), "DEV9: < %s >", Lang_String[dev9_modes[options->dev9_mode].label].String);
 				drawNeutrinoOption(text, NEUTRINO_DEV9, selection, x, y + 13 * FONT_HEIGHT);
 			}
-			drawNeutrinoOption("Run", NEUTRINO_RUN, selection, x, y + 14 * FONT_HEIGHT);
+			drawNeutrinoOption(LNG(Neo_Run), NEUTRINO_RUN, selection, x, y + 14 * FONT_HEIGHT);
 			drawNeutrinoOption(LNG(Cancel), NEUTRINO_CANCEL, selection, x, y + 15 * FONT_HEIGHT);
 		}
 		drawScr();

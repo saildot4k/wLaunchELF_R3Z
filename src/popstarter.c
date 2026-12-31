@@ -12,22 +12,22 @@ static void setPopstarterMessage(char *message, size_t message_size, int result,
 	switch (result) {
 		case POPSTARTER_ERR_NOT_VCD:
 		case POPSTARTER_ERR_INVALID_VCD:
-			snprintf(message, message_size, "This file isn't a POPS VCD: %s", vcd_path);
+			snprintf(message, message_size, LNG(POPS_VCD_Invalid), vcd_path);
 			break;
 		case POPSTARTER_ERR_UNSUPPORTED_PATH:
-			snprintf(message, message_size, "POPStarter does not support that VCD path: %s", vcd_path);
+			snprintf(message, message_size, LNG(POPS_VCD_Path), vcd_path);
 			break;
 		case POPSTARTER_ERR_OPEN_VCD:
-			snprintf(message, message_size, "Cannot open POPS VCD: %s", vcd_path);
+			snprintf(message, message_size, LNG(POPS_VCD_Open), vcd_path);
 			break;
 		case POPSTARTER_ERR_OPEN_POPSTARTER:
-			snprintf(message, message_size, "Cannot find POPStarter ELF: %s", popstarter_path);
+			snprintf(message, message_size, LNG(POPS_ELF_Missing), popstarter_path);
 			break;
 		case POPSTARTER_ERR_INVALID_POPSTARTER:
-			snprintf(message, message_size, "POPStarter ELF is not an ELF: %s", popstarter_path);
+			snprintf(message, message_size, LNG(POPS_ELF_Invalid), popstarter_path);
 			break;
 		default:
-			snprintf(message, message_size, "POPStarter launch failed: %s", vcd_path);
+			snprintf(message, message_size, LNG(POPS_Launch), vcd_path);
 			break;
 	}
 	message[message_size - 1] = '\0';

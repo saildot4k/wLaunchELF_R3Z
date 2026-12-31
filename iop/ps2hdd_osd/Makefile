@@ -7,6 +7,8 @@ IOP_INCS += -I.
 
 all: $(IOP_BIN)
 
+hdd_fio.o: ../../include/hdd_system_passwords.h
+
 clean:
 	-rm -f $(IOP_OBJS) $(IOP_BIN) $(IOP_BIN:.irx=.notiopmod.elf) $(IOP_BIN:.irx=.notiopmod.stripped.elf)
 

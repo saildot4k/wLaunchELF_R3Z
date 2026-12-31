@@ -769,7 +769,7 @@ iop/ps2ftpd.irx: iop/oldlibs/ps2ftpd $(wildcard iop/oldlibs/ps2ftpd/src/*.[ch] i
 
 LOCAL_PS2HDD_OSD_IRX := iop/ps2hdd_osd/ps2hdd-osd.irx
 PS2HDD_OSD_SOURCE ?= $(LOCAL_PS2HDD_OSD_IRX)
-PS2HDD_OSD_DEPS := $(wildcard iop/ps2hdd_osd/*.[ch]) iop/ps2hdd_osd/imports.lst iop/ps2hdd_osd/Makefile
+PS2HDD_OSD_DEPS := $(wildcard iop/ps2hdd_osd/*.[ch]) iop/ps2hdd_osd/imports.lst iop/ps2hdd_osd/Makefile include/hdd_system_passwords.h
 
 $(LOCAL_PS2HDD_OSD_IRX): $(PS2HDD_OSD_DEPS)
 	$(MAKE) -C iop/ps2hdd_osd
@@ -780,10 +780,16 @@ $(EE_ASM_DIR)ps2hdd_irx.s: $(PS2HDD_OSD_SOURCE) | $(EE_ASM_DIR)
 $(EE_ASM_DIR)ps2fs_irx.s: $(PS2SDK)/iop/irx/ps2fs.irx | $(EE_ASM_DIR)
 	$(BIN2S) $< $@ ps2fs_irx
 	
-ifeq ($(DVRP),1)
+iop/hdd_format/hdd_format-$(EXFAT).irx: $(wildcard iop/hdd_format/*.[ch]) iop/hdd_format/imports.lst iop/hdd_format/Makefile include/hdd_format_rpc.h
+	$(MAKE) -C iop/hdd_format EXFAT=$(EXFAT)
+
+$(EE_ASM_DIR)hdd_format_irx.s: iop/hdd_format/hdd_format-$(EXFAT).irx | $(EE_ASM_DIR)
+	$(BIN2S) $< $@ hdd_format_irx
+
 $(EE_ASM_DIR)ps2atad_irx.s: $(PS2SDK)/iop/irx/ps2atad.irx | $(EE_ASM_DIR)
 	$(BIN2S) $< $@ ps2atad_irx
 
+ifeq ($(DVRP),1)
 $(EE_ASM_DIR)dvrdrv_irx.s: $(DVRDRV_SOURCE) | $(EE_ASM_DIR)
 	$(BIN2S) $< $@ dvrdrv_irx
 

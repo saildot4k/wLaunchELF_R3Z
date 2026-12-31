@@ -17,6 +17,9 @@ void stopConsoleServices(void);
 void closeAllAndPoweroff(void);
 #ifdef DVRP
 int loadPsxRemoteModules(void);
+#ifndef NO_IOP_RESET
+int resetPsxFormatIop(int reload);
+#endif
 #endif
 void startKbd(void);
 void ensureCoreIoStackReady(void);

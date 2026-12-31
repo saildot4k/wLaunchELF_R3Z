@@ -1519,7 +1519,7 @@ int getFilePath(char *out, int cnfmode)
 							if (keyboard(tmp, 36) <= 0)
 								goto DoneIcon;
 							if (genFixPath(path, tmp1) < 0) {
-								sprintf(msg0, "Path conversion failed: %s", path);
+								snprintf(msg0, sizeof(msg0), LNG(Browser_Conversion), path);
 								goto DoneIcon;
 							}
 							strcat(tmp1, "icon.sys");
@@ -1537,7 +1537,7 @@ int getFilePath(char *out, int cnfmode)
 							strcpy(tmp, LNG(IconText));
 							keyboard(tmp, 36);
 							if (genFixPath(path, tmp1) < 0) {
-								sprintf(msg0, "Path conversion failed: %s", path);
+								snprintf(msg0, sizeof(msg0), LNG(Browser_Conversion), path);
 								goto DoneIcon;
 							}
 							strcat(tmp1, "icon.icn");
@@ -2205,7 +2205,7 @@ static void subfunc_Paste(char *mess, char *path)
 	ret = prepareTransferDeviceStacks(clipPath, path);
 	if (ret == TRANSFER_STACK_INCOMPATIBLE) {
 		printf("[PASTE] incompatible stacks ret=%d src='%s' dst='%s'\n", ret, clipPath, path);
-		ynDialog("Incompatible drivers to perform action");
+		ynDialog(LNG(Browser_Drivers));
 		browser_pushed = FALSE;
 		return;
 	}

@@ -73,7 +73,7 @@ static unsigned int mechacon_version;
 
 static void initialize_model_cdvd_rpc(void)
 {
-	u8 mecha_version[3];
+	u8 mecha_version[4]; /* sceCdMV returns four bytes on CDVDMAN 0x200 and later. */
 	u32 stat = 0;
 	int i;
 
@@ -135,7 +135,7 @@ int IsDtlConsoleIdentity(const char *romver, const char *model)
 
 static int read_model_name_scmd17(char *model, size_t model_len, u32 *stat)
 {
-	unsigned char rdata[9];
+	unsigned char rdata[16]; /* sceCdApplySCmd copies 16 bytes even for a nine-byte reply. */
 	unsigned char offset;
 	char raw_model[17];
 	int result1, result2;

@@ -3,9 +3,14 @@
 //--------------------------------------------------------------
 #include "launchelf.h"
 #include "hdd_header_injector.h"
+#include "hdd_format.h"
+#include "hdd_system_passwords.h"
+#include "init.h"
 
 #define MAX_PARTGB 128                  //Partition MAX in GB
 #define MAX_PARTMB (MAX_PARTGB * 1024)  //Partition MAX in MB
+#define MIN_PARTMB 8                    //Smallest APA extent in MiB
+#define PART_STEP_MB 128                //Picker increment above the mini partition
 
 typedef struct
 {
@@ -32,9 +37,11 @@ enum {  //For menu commands
 	REMOVE,
 	RENAME,
 	INJECT_HEADER,
+	REPAIR_PASSWORDS,
 	VIEW_SYSTEM_CNF,
 	EXPAND,
 	FORMAT,
+	ENABLE_HDD_BOOT,
 	NUM_MENU
 };
 
@@ -68,8 +75,11 @@ enum {
 
 static PARTYINFO PartyInfo[MAX_PARTITIONS];
 static int numParty;
-static u32 hddSize, hddFree, hddFreeSpace, hddUsed;
-static int hddConnected, hddFormated, hddRealStatus;
+static u32 hddSize, hddApaSize, hddFree, hddFreeSpace, hddUsed;
+static int hddConnected, hddRealStatus, hddProbeError;
+static unsigned hddFilesystem;
+static HddSystemPasswords systemPasswords;
+static int bootFlag;
 static HddHeaderSourcePartition hdd_header_source_partitions[MAX_PARTITIONS];
 
 // The APA directory also needs a free handle. Do not displace the last
@@ -269,6 +279,17 @@ static int getCenteredListTop(int selected, int count, int rows)
 	return top;
 }
 
+const char *hddManagerTitle(void)
+{
+	return console_is_PSX ? LNG(HDD_Manager_Title) : LNG(PS2_HDD_MANAGER);
+}
+
+int readHddPrompt(int *ready)
+{
+	waitPadReady(0, 0);
+	return promptInputReady(ready) && readpad_noRepeat() && new_pad;
+}
+
 static int HddConfirmTwoButtonDialog(const char *message, const char *decline_label)
 {
 	char msg[512];
@@ -277,7 +298,7 @@ static int HddConfirmTwoButtonDialog(const char *message, const char *decline_la
 	int i, len, ret;
 	int left_x, right_x, y;
 	int button_width;
-	int event, post_event = 0;
+	int event, post_event = 0, ready = 0;
 
 	snprintf(msg, sizeof(msg), "%s", message);
 	msg[sizeof(msg) - 1] = '\0';
@@ -309,8 +330,7 @@ static int HddConfirmTwoButtonDialog(const char *message, const char *decline_la
 
 	event = 1;
 	while (1) {
-		waitPadReady(0, 0);
-		if (readpad()) {
+		if (readHddPrompt(&ready)) {
 			if (new_pad & PAD_LEFT) {
 				event |= 2;
 				sel = 0;
@@ -343,7 +363,7 @@ static int HddConfirmTwoButtonDialog(const char *message, const char *decline_la
 			else
 				drawChar(LEFT_CUR, right_x - FONT_WIDTH - 1, y, setting->color[COLOR_TEXT]);
 		}
-		drawLastMsg();
+		drawMsg(hddManagerTitle());
 		post_event = event;
 		event = 0;
 	}
@@ -354,6 +374,11 @@ static int HddConfirmTwoButtonDialog(const char *message, const char *decline_la
 	return ret;
 }
 
+static int hddConfirm(const char *message)
+{
+	return HddConfirmTwoButtonDialog(message, LNG(CANCEL));
+}
+
 static int ConfirmProtectedPartitionCreate(const char *party, int skip_instead_of_cancel)
 {
 	if (party == NULL || strncmp(party, "__", 2))
@@ -362,69 +387,82 @@ static int ConfirmProtectedPartitionCreate(const char *party, int skip_instead_o
 	if (skip_instead_of_cancel)
 		return (HddConfirmTwoButtonDialog(LNG(Protected_Partition_Create_Warning), LNG(Skip)) == 1);
 
-	return (ynDialog(LNG(Protected_Partition_Create_Warning)) == 1);
+	return (hddConfirm(LNG(Protected_Partition_Create_Warning)) == 1);
 }
 
 static char DbgMsg[MAX_TEXT_LINE * 30];
 
 typedef struct
 {
-	int Code;
 	const char *ShortText;
 	const char *InfoText;
 } HDDSTATUSINFO;
 
-static const HDDSTATUSINFO HddStatusInfo[] = {
-	{3, "NO HDD", "No suitable HDD was detected by the HDD driver.\nCheck the drive, adapter, power, DEV9, or ATA stack."},
-	{2, "LOCKED", "The HDD was detected, but the driver could not\ncomplete the unlock/usability check."},
-	{1, "NO APA", "The HDD is usable, but no APA format was found.\nFormat the HDD before creating partitions."},
-	{0, "READY", "The HDD is detected, usable, and APA formatted."},
-	{-1, "EPERM", "Operation not permitted.\nThe HDD driver refused the status operation."},
-	{-2, "ENOENT", "The HDD device/path was not found.\nhdd0: may not be registered by the driver."},
-	{-3, "ESRCH", "A required service or RPC target was not found.\nHDD modules may not be running correctly."},
-	{-5, "EIO", "I/O error while querying the HDD.\nCheck the drive, adapter, cabling, and power."},
-	{-6, "ENXIO", "No such device or address.\nThe HDD hardware may be missing or unreachable."},
-	{-11, "EAGAIN", "The HDD resource is temporarily unavailable.\nRetry after the HDD stack settles."},
-	{-12, "ENOMEM", "Out of memory while querying HDD status.\nSystem or module memory may be exhausted."},
-	{-13, "EACCES", "Access denied while querying HDD status.\nThe device or driver state refused access."},
-	{-16, "EBUSY", "The HDD/device resource is busy.\nAnother operation or mount may be holding it."},
-	{-19, "ENODEV", "No such device.\nHDD driver/device registration may be missing."},
-};
-
-static const HDDSTATUSINFO *GetHddStatusInfo(int status)
+static HDDSTATUSINFO GetHddStatusInfo(int status)
 {
-	int i;
-
-	for (i = 0; i < (int)(sizeof(HddStatusInfo) / sizeof(HddStatusInfo[0])); i++) {
-		if (HddStatusInfo[i].Code == status)
-			return &HddStatusInfo[i];
+	switch (status) {
+		case 3: return (HDDSTATUSINFO){LNG(HDD_None), LNG(HDD_Info_NO_HDD)};
+		case 2: return (HDDSTATUSINFO){LNG(HDD_Locked), LNG(HDD_Info_LOCKED)};
+		case 1: return (HDDSTATUSINFO){LNG(HDD_No_APA), LNG(HDD_Info_NO_APA)};
+		case 0: return (HDDSTATUSINFO){LNG(HDD_Ready), LNG(HDD_Info_READY)};
+		case -1: return (HDDSTATUSINFO){"EPERM", LNG(HDD_Info_EPERM)};
+		case -2: return (HDDSTATUSINFO){"ENOENT", LNG(HDD_Info_ENOENT)};
+		case -3: return (HDDSTATUSINFO){"ESRCH", LNG(HDD_Info_ESRCH)};
+		case -5: return (HDDSTATUSINFO){"EIO", LNG(HDD_Info_EIO)};
+		case -6: return (HDDSTATUSINFO){"ENXIO", LNG(HDD_Info_ENXIO)};
+		case -11: return (HDDSTATUSINFO){"EAGAIN", LNG(HDD_Info_EAGAIN)};
+		case -12: return (HDDSTATUSINFO){"ENOMEM", LNG(HDD_Info_ENOMEM)};
+		case -13: return (HDDSTATUSINFO){"EACCES", LNG(HDD_Info_EACCES)};
+		case -16: return (HDDSTATUSINFO){"EBUSY", LNG(HDD_Info_EBUSY)};
+		case -19: return (HDDSTATUSINFO){"ENODEV", LNG(HDD_Info_ENODEV)};
+		default: return (HDDSTATUSINFO){LNG(Unknown), LNG(HDD_No_Description)};
 	}
-
-	return NULL;
 }
 
-static const char *GetHddStatusShortText(int status)
+static void FormatHddStatus(char *line, size_t size)
 {
-	const HDDSTATUSINFO *info = GetHddStatusInfo(status);
+	const HDDSTATUSINFO info = GetHddStatusInfo(hddRealStatus);
+	const char *status = info.ShortText;
 
-	return (info != NULL) ? info->ShortText : "UNKNOWN";
+	// Keep the first line short enough for the left-hand pane.
+	if (hddRealStatus == 0) {
+		if (hddProbeError < 0)
+			status = "APA + ?";
+		else
+			status = hddFilesystem == HDD_FS_APA ? "APA" : "APA-Jail";
+	} else if (hddRealStatus == 1 && hddFilesystem) {
+		status = hddFilesystemName(hddFilesystem);
+	}
+	snprintf(line, size, "%s: %d %s", LNG(HDD_STATUS), hddRealStatus, status);
 }
 
 void DebugDisp(char *Message);
 
 static void ShowHddStatusInfo(void)
 {
-	const HDDSTATUSINFO *info = GetHddStatusInfo(hddRealStatus);
-	char message[MAX_TEXT_LINE * 30];
+	const HDDSTATUSINFO info = GetHddStatusInfo(hddRealStatus);
+	char message[MAX_TEXT_LINE * 30], detail[256], extra[160], format[128] = "";
+	const char *description = info.InfoText;
 
-	if (info != NULL) {
-		snprintf(message, sizeof(message), "%s\nNumber: %d\nStatus: %s\n\n%s",
-		         LNG(HDD_STATUS), hddRealStatus, info->ShortText, info->InfoText);
-	} else {
-		snprintf(message, sizeof(message), "%s\nNumber: %d\nStatus: UNKNOWN\n\nNo specific HDD status description is available\nfor this code.",
-		         LNG(HDD_STATUS), hddRealStatus);
+	if (hddProbeError < 0) {
+		snprintf(extra, sizeof(extra), LNG(HDD_Probe_Error), hddProbeError);
+		snprintf(detail, sizeof(detail), "%s\n%s",
+		         hddFilesystem & HDD_FS_APA ? LNG(HDD_Probe_APA) : LNG(HDD_Probe_Unknown), extra);
+		description = detail;
+	} else if (hddRealStatus >= 0 && (hddFilesystem & (HDD_FS_EXFAT | HDD_FS_FAT32))) {
+		description = (hddFilesystem & HDD_FS_APA) ?
+		              LNG(HDD_Lists_APA) :
+		              LNG(HDD_No_Partitions);
+#ifdef EXFAT
+		snprintf(extra, sizeof(extra), LNG(HDD_Browse), hddFilesystemName(hddFilesystem & ~HDD_FS_APA));
+		snprintf(detail, sizeof(detail), "%s\n%s", description, extra);
+		description = detail;
+#endif
 	}
-
+	if (hddRealStatus == 0 || hddRealStatus == 1 || hddFilesystem)
+		snprintf(format, sizeof(format), "\n%s: %s", LNG(HDD_Format_Label), hddFilesystem ? hddFilesystemName(hddFilesystem) : LNG(Unknown));
+	snprintf(message, sizeof(message), LNG(HDD_Status_Details), LNG(HDD_STATUS),
+	         hddRealStatus, info.ShortText, format, description);
 	DebugDisp(message);
 }
 
@@ -432,15 +470,12 @@ static void ShowHddStatusInfo(void)
 ///*
 void DebugDisp(char *Message)
 {
-	int done;
+	int ready = 0;
 
-	for (done = 0; done == 0;) {
+	do {
 		nonDialog(Message);
 		drawLastMsg();
-		if (readpad() && new_pad) {
-			done = 1;
-		}
-	}
+	} while (!readHddPrompt(&ready));
 }
 //*/
 //------------------------------
@@ -475,34 +510,81 @@ void DebugDispStat(iox_dirent_t *p)
 //--------------------------------------------------------------
 static void updateHddFreeSpace(void)
 {
-	hddFreeSpace = (hddSize > hddUsed) ? (hddSize - hddUsed) & 0x7FFFFF80 : 0;
-	hddFree = hddSize ? (hddFreeSpace * 100) / hddSize : 0;
+	hddFreeSpace = hddApaSize > hddUsed ? hddApaSize - hddUsed : 0;
+	hddFreeSpace -= hddFreeSpace % MIN_PARTMB;
+	hddFree = hddApaSize ? (hddFreeSpace * 100) / hddApaSize : 0;
+}
+
+// Capture only the main PFS headers. Never guess an LBA from partition order.
+static int systemPasswordIndex(const char *name)
+{
+	if (!strcmp(name, "__net")) return HDD_PW_NET;
+	if (!strcmp(name, "__system")) return HDD_PW_SYSTEM;
+	return -1;
+}
+
+static int systemPasswordCommand(unsigned repair)
+{
+	HddSystemPasswords request = systemPasswords;
+	request.repair = repair;
+	return fileXioDevctl("hdd0:", HDD_DEVCTL_SYSTEM_PASSWORDS, &request, sizeof(request), NULL, 0);
+}
+
+static void checkHddMaintenance(void)
+{
+	if (!console_is_PSX)
+		bootFlag = hddReadBootFlag();
+	for (int i = 0; i < HDD_PW_COUNT; i++)
+		if (!systemPasswords.sector[i] || systemPasswords.sector[i] == UINT32_MAX)
+			return;
+
+	// A zero repair mask is a query. Cache only a verified set of missing pairs.
+	int missing = systemPasswordCommand(0);
+	if (missing > 0 && missing < (1 << HDD_PW_COUNT))
+		systemPasswords.repair = missing;
 }
 
 void GetHddInfo(void)
 {
 	iox_dirent_t entry;
 	int fd, i, ret, sectors;
-	int overflow = 0;
+	int overflow = 0, haveMbr = 0;
 	char msg[MAX_PATH];
+	uint32_t capacity;
 
-	hddSize = hddFree = hddFreeSpace = hddUsed = 0;
-	hddConnected = hddFormated = numParty = 0;
+	hddSize = hddApaSize = hddFree = hddFreeSpace = hddUsed = 0;
+	hddConnected = numParty = hddProbeError = 0;
+	hddFilesystem = HDD_FS_UNKNOWN;
+	bootFlag = -ENODEV;
+	memset(&systemPasswords, 0, sizeof(systemPasswords));
 	memset(PartyInfo, 0, sizeof(PartyInfo));
 
 	drawMsg(LNG(Reading_HDD_Information));
 	hddRealStatus = fileXioDevctl("hdd0:", HDIOC_STATUS, NULL, 0, NULL, 0);
-	if (hddCheckPresent() < 0)
+	hddConnected = hddRealStatus >= 0 && hddRealStatus < 3;
+	if (hddRealStatus != 0 && hddRealStatus != 1)
 		return;
-	hddConnected = 1;
-	if (hddCheckFormatted() < 0)
-		return;
-	hddFormated = 1;
 
-	// The RPC carries an unsigned sector count in a signed return value.
+	// HDIOC_STATUS only describes APA. Probe both APA and non-APA drives
+	// once per refresh so hybrid and standalone volumes are both visible.
+	if (hddRealStatus == 0)
+		hddFilesystem = HDD_FS_APA;
 	sectors = fileXioDevctl("hdd0:", HDIOC_TOTALSECTOR, NULL, 0, NULL, 0);
-	if (sectors > 0 || sectors < -4095)
+	// The RPC carries an unsigned sector count in a signed return value.
+	if (sectors > 0 || sectors < -4095) {
+		unsigned volumes;
 		hddSize = (u32)sectors / SECTORS_PER_MB;
+		hddProbeError = hddProbeFilesystem(hddReadFormatSector, "hdd0:", (u32)sectors, &volumes);
+		if (!hddProbeError)
+			hddFilesystem |= volumes;
+		if ((hddFilesystem & HDD_FS_APA) &&
+		    !hddApaLimit(hddReadFormatSector, "hdd0:", (u32)sectors, &capacity))
+			hddApaSize = capacity / SECTORS_PER_MB;
+	} else {
+		hddProbeError = sectors ? sectors : -EIO;
+	}
+	if (!(hddFilesystem & HDD_FS_APA))
+		return;
 
 	fd = reserveHddSlot();
 	if (fd >= 0)
@@ -542,6 +624,15 @@ void GetHddInfo(void)
 		}
 		if (entry.stat.attr & APA_FLAG_SUB)
 			continue;
+		if (entry.stat.mode == APA_TYPE_MBR && !entry.stat.private_5 && !strcmp(entry.name, "__mbr"))
+			haveMbr = 1;
+		int index = systemPasswordIndex(entry.name);
+		if (index >= 0) {
+			if (systemPasswords.sector[index] || entry.stat.mode != APA_TYPE_PFS || !entry.stat.private_5)
+				systemPasswords.sector[index] = UINT32_MAX;
+			else
+				systemPasswords.sector[index] = entry.stat.private_5;
+		}
 		if (entry.stat.mode == APA_TYPE_MBR)
 			part->Treatment = TREAT_SYSTEM;
 		else if (entry.stat.mode == APA_TYPE_HDL)
@@ -554,6 +645,10 @@ void GetHddInfo(void)
 		hddRealStatus = ret;
 		overflow = 1;
 	}
+	if (overflow)
+		hddApaSize = 0;
+	else if (haveMbr && !hddRealStatus && hddProbeError != -EIO)
+		checkHddMaintenance();
 	updateHddFreeSpace();
 	if (overflow) {
 		drawMsg(LNG(HDD_Information_Read_Overflow));
@@ -565,13 +660,30 @@ void GetHddInfo(void)
 //------------------------------
 //endfunc GetHddInfo
 //--------------------------------------------------------------
-int sizeSelector(int size)
+// Keep the mini size (or an existing volume's size) and offer multiples of
+// 128 MiB above it. The remaining free extents can still be smaller.
+static int selectablePartitionSize(int size, int minimum, int maximum)
+{
+	if (size > maximum)
+		size = maximum;
+	size -= size % PART_STEP_MB;
+	return size < minimum ? minimum : size;
+}
+
+static int sizeSelector(int existingMB)
 {
 	int x, y;
-	int saveSize = size;
-	float scrollBar;
+	int minimum = existingMB ? existingMB : MIN_PARTMB;
+	int maximum = existingMB + (int)hddFreeSpace;
+	int size = minimum;
+	if (minimum < MIN_PARTMB || minimum > MAX_PARTMB || minimum > maximum) {
+		DebugDisp(LNG(HDD_No_Space));
+		return -1;
+	}
+	maximum = selectablePartitionSize(maximum, minimum, MAX_PARTMB);
+	int scrollBar;
 	char c[MAX_PATH];
-	int event, post_event = 0;
+	int event, post_event = 0, ready = 0;
 
 	int mSprite_X1 = SCREEN_WIDTH / 2 - 12 * FONT_WIDTH;   //Left edge of sprite
 	int mSprite_Y1 = SCREEN_HEIGHT / 2 - 3 * FONT_HEIGHT;  //Top edge of sprite
@@ -581,45 +693,28 @@ int sizeSelector(int size)
 	event = 1;  //event = initial entry
 	while (1) {
 		//Pad response section
-		waitPadReady(0, 0);
-		if (readpad()) {
-			if (new_pad & PAD_RIGHT) {
-				event |= 2;  //event |= valid pad command
-				if ((size += 128) > MAX_PARTMB)
-					size = MAX_PARTMB;
-			} else if (new_pad & PAD_LEFT) {
-				event |= 2;  //event |= valid pad command
-				if ((size -= 128) < saveSize)
-					size = saveSize;
-			} else if (new_pad & PAD_R1) {
-				event |= 2;  //event |= valid pad command
-				if (size < 1024)
-					size = 1024;
-				else {
-					if ((size += 1024) > MAX_PARTMB)
-						size = MAX_PARTMB;
-				}
-			} else if (new_pad & PAD_L1) {
-				event |= 2;  //event |= valid pad command
-				if ((size -= 1024) < saveSize)
-					size = saveSize;
-			} else if (new_pad & PAD_R2) {
-				event |= 2;  //event |= valid pad command
-				if (size < 10240)
-					size = 10240;
-				else {
-					if ((size += 10240) > MAX_PARTMB)
-						size = MAX_PARTMB;
-				}
-			} else if (new_pad & PAD_L2) {
-				event |= 2;  //event |= valid pad command
-				if ((size -= 10240) < saveSize)
-					size = saveSize;
-			} else if ((new_pad & PAD_TRIANGLE) || (!swapKeys && new_pad & PAD_CROSS) || (swapKeys && new_pad & PAD_CIRCLE)) {
+		if (readHddPrompt(&ready)) {
+			int step = 0;
+			if (new_pad & PAD_RIGHT)
+				step = PART_STEP_MB;
+			else if (new_pad & PAD_LEFT)
+				step = -PART_STEP_MB;
+			else if (new_pad & PAD_R1)
+				step = 1024;
+			else if (new_pad & PAD_L1)
+				step = -1024;
+			else if (new_pad & PAD_R2)
+				step = 10240;
+			else if (new_pad & PAD_L2)
+				step = -10240;
+			else if ((new_pad & PAD_TRIANGLE) || (!swapKeys && new_pad & PAD_CROSS) || (swapKeys && new_pad & PAD_CIRCLE)) {
 				return -1;
 			} else if ((swapKeys && new_pad & PAD_CROSS) || (!swapKeys && new_pad & PAD_CIRCLE)) {
-				event |= 2;  //event |= valid pad command
 				break;
+			}
+			if (step) {
+				size = selectablePartitionSize(size + step, minimum, maximum);
+				event |= 2;
 			}
 		}
 
@@ -638,7 +733,7 @@ int sizeSelector(int size)
 			          mSprite_X2 - 7 * FONT_WIDTH, mSprite_Y1 + FONT_HEIGHT * 2 + FONT_HEIGHT / 2, setting->color[COLOR_FRAME]);
 
 			//RA NB: Next line assumes a scrollbar 19 characters wide (see below)
-			sprintf(c, "128%s            %3d%s", LNG(MB), MAX_PARTGB, LNG(GB));
+			snprintf(c, sizeof(c), "%3d%s       %6d%s", minimum, LNG(MB), maximum, LNG(MB));
 			printXY(c, mSprite_X1 + FONT_WIDTH, mSprite_Y1 + FONT_HEIGHT * 3, setting->color[COLOR_TEXT], TRUE, 0);
 
 			drawOpSprite(setting->color[COLOR_FRAME],
@@ -647,12 +742,12 @@ int sizeSelector(int size)
 
 
 			//RA NB: Next line sets scroll position on a bar 19 chars wide (see above)
-			scrollBar = (size * (19 * FONT_WIDTH) / (MAX_PARTMB - 128));
+			scrollBar = maximum > minimum ? (size - minimum) * (19 * FONT_WIDTH) / (maximum - minimum) : 0;
 
 			drawOpSprite(setting->color[COLOR_FRAME],
-			             mSprite_X1 + 2 * FONT_WIDTH + FONT_WIDTH / 2 + (int)scrollBar - LINE_THICKNESS + 1,
+			             mSprite_X1 + 2 * FONT_WIDTH + FONT_WIDTH / 2 + scrollBar - LINE_THICKNESS + 1,
 			             mSprite_Y1 + FONT_HEIGHT * 5 - FONT_HEIGHT / 2,
-			             mSprite_X1 + 2 * FONT_WIDTH + FONT_WIDTH / 2 + (int)scrollBar,
+			             mSprite_X1 + 2 * FONT_WIDTH + FONT_WIDTH / 2 + scrollBar,
 			             mSprite_Y1 + FONT_HEIGHT * 5 + FONT_HEIGHT / 2);
 
 			//Tooltip section
@@ -661,22 +756,13 @@ int sizeSelector(int size)
 			drawSprite(setting->color[COLOR_BACKGR],
 			           0, y - 1,
 			           SCREEN_WIDTH, y + 16);
-			if (swapKeys)
-				sprintf(c, "\xFF"
-				           "1:%s \xFF"
-				           "0:%s \xFF"
-				           "3:%s \xFF"
-				           "</\xFF"
-				           "::-/+128%s L1/R1:-/+1%s L2/R2:-/+10%s",
-				        LNG(OK), LNG(Cancel), LNG(Back), LNG(MB), LNG(GB), LNG(GB));
-			else
-				sprintf(c, "\xFF"
-				           "0:%s \xFF"
-				           "1:%s \xFF"
-				           "3:%s \xFF"
-				           "</\xFF"
-				           "::-/+128%s L1/R1:-/+1%s L2/R2:-/+10%s",
-				        LNG(OK), LNG(Cancel), LNG(Back), LNG(MB), LNG(GB), LNG(GB));
+			snprintf(c, sizeof(c), "\xFF%c:%s \xFF%c:%s \xFF" "3:%s",
+			         swapKeys ? '1' : '0', LNG(OK), swapKeys ? '0' : '1', LNG(Cancel), LNG(Back));
+			if (maximum > minimum) {
+				size_t len = strlen(c);
+				snprintf(c + len, sizeof(c) - len, " \xFF</\xFF::-/+%d%s L1/R1:-/+1%s L2/R2:-/+10%s",
+				         PART_STEP_MB, LNG(MB), LNG(GB), LNG(GB));
+			}
 			printXY(c, x, y, setting->color[COLOR_SELECT], TRUE, 0);
 		}  //ends if(event||post_event)
 		drawScr();
@@ -688,32 +774,94 @@ int sizeSelector(int size)
 //------------------------------
 //endfunc sizeSelector
 //--------------------------------------------------------------
+static int canRepairPasswords(void)
+{
+	if (!systemPasswords.repair)
+		return FALSE;
+#ifdef FTP_SERVER
+	if (ftpSessionActive())
+		return FALSE;
+#endif
+	for (int i = 0; i < MOUNT_LIMIT; i++)
+		if (!strcmp(mountedParty[i], "hdd0:__net") || !strcmp(mountedParty[i], "hdd0:__system"))
+			return FALSE;
+	return TRUE;
+}
+
+static int repairApaPasswords(void)
+{
+	const char *heading = LNG(HDD_Repair_Passwords);
+	char message[256];
+	if (!canRepairPasswords())
+		return 0;
+	const char *partitions = systemPasswords.repair == (1u << HDD_PW_NET) ? "__net" :
+	                         systemPasswords.repair == (1u << HDD_PW_SYSTEM) ? "__system" : "__net, __system";
+	snprintf(message, sizeof(message), LNG(HDD_Repair_Confirm), partitions);
+	if (!hddActionConfirm(heading, message))
+		return 0;
+
+	// The driver checks both headers again under the HDD lock before writing.
+	int result = systemPasswordCommand(systemPasswords.repair);
+	systemPasswords.repair = 0;
+	if (result == -EINPROGRESS) {
+		hddActionNotice(heading, LNG(HDD_Journal_Error));
+	} else if (result < 0) {
+		snprintf(message, sizeof(message), LNG(Fmt_Failure), heading, result);
+		hddActionNotice(heading, message);
+		GetHddInfo();
+	} else {
+		hddActionNotice(heading, LNG(HDD_Repair_Done));
+	}
+	return result;
+}
+
+static void enableHddBoot(void)
+{
+	const char *heading = LNG(HDD_Enable_Boot);
+	if (console_is_PSX || bootFlag != 0 || !hddActionConfirm(heading, LNG(HDD_Boot_Confirm)))
+		return;
+	int result = hddEnableBootFlag();
+	bootFlag = result < 0 ? hddReadBootFlag() : 1;
+	hddActionNotice(heading, result < 0 ? LNG(Fmt_Boot_Error) : LNG(HDD_Boot_Done));
+}
+
 int MenuParty(PARTYINFO Info)
 {
 	u64 color;
-	char enable[NUM_MENU], tmp[64];
+	char enable[NUM_MENU], tmp[MAX_TEXT_LINE + 1];
+	const char *labels[NUM_MENU] = {
+		[CREATE] = LNG(Create),
+		[REMOVE] = LNG(Remove),
+		[RENAME] = LNG(Rename),
+		[INJECT_HEADER] = LNG(Inject_Header),
+		[REPAIR_PASSWORDS] = LNG(HDD_Repair_Passwords),
+		[VIEW_SYSTEM_CNF] = LNG(View_SYSTEM_CNF),
+		[FORMAT] = LNG(Format),
+		[ENABLE_HDD_BOOT] = LNG(HDD_Enable_Boot),
+	};
 	int x, y, i, sel, cmd;
 	int menu_items[NUM_MENU];
 	int menu_count = 0;
 	int show_system_cnf = 0;
-	int event, post_event = 0;
+	int event, post_event = 0, ready = 0;
 	int menu_ch_w, menu_ch_h;
 	int mSprite_X1, mSprite_Y1, mSprite_X2, mSprite_Y2;
 
-	int menu_len = strlen(LNG(Create)) > strlen(LNG(Remove)) ?
-	                   strlen(LNG(Create)) :
-	                   strlen(LNG(Remove));
-	menu_len = strlen(LNG(Rename)) > menu_len ? strlen(LNG(Rename)) : menu_len;
-	menu_len = strlen(LNG(Inject_Header)) > menu_len ? strlen(LNG(Inject_Header)) : menu_len;
-	menu_len = strlen(LNG(View_SYSTEM_CNF)) > menu_len ? strlen(LNG(View_SYSTEM_CNF)) : menu_len;
-	menu_len = strlen(LNG(Format)) > menu_len ? strlen(LNG(Format)) : menu_len;
+	int menu_len = 0;
 
 	releaseUsageMounts();
 
 	memset(enable, TRUE, NUM_MENU);
-	if (console_is_PSX) {
+	enable[CREATE] = hddFreeSpace >= MIN_PARTMB;
+	enable[REPAIR_PASSWORDS] = canRepairPasswords();
+	enable[ENABLE_HDD_BOOT] = !console_is_PSX && bootFlag == 0;
+	enable[FORMAT] = hddRealStatus == 0 || hddRealStatus == 1;
+#ifdef NO_IOP_RESET
+	enable[FORMAT] = FALSE;
+#elif !defined(DVRP)
+	if (console_is_PSX)
 		enable[FORMAT] = FALSE;
-	}
+#endif
 	enable[VIEW_SYSTEM_CNF] = FALSE;
 
 	if ((Info.Name[0] == '_') && (Info.Name[1] == '_')) {
@@ -752,9 +900,17 @@ int MenuParty(PARTYINFO Info)
 	menu_items[menu_count++] = REMOVE;
 	menu_items[menu_count++] = RENAME;
 	menu_items[menu_count++] = INJECT_HEADER;
+	menu_items[menu_count++] = REPAIR_PASSWORDS;
 	if (show_system_cnf)
 		menu_items[menu_count++] = VIEW_SYSTEM_CNF;
+	menu_items[menu_count++] = ENABLE_HDD_BOOT;
 	menu_items[menu_count++] = FORMAT;
+
+	for (i = 0; i < menu_count; i++) {
+		int length = strlen(labels[menu_items[i]]);
+		if (length > menu_len)
+			menu_len = length;
+	}
 
 	menu_ch_w = menu_len + 1;                                 //Total characters in longest menu string
 	menu_ch_h = menu_count;                                   //Total number of menu lines
@@ -766,12 +922,13 @@ int MenuParty(PARTYINFO Info)
 	for (sel = 0; sel < menu_count; sel++)
 		if (enable[menu_items[sel]] == TRUE)
 			break;
+	if (sel == menu_count)
+		return -1;
 
 	event = 1;  //event = initial entry
 	while (1) {
 		//Pad response section
-		waitPadReady(0, 0);
-		if (readpad()) {
+		if (readHddPrompt(&ready)) {
 			if (new_pad & PAD_UP && sel < menu_count) {
 				event |= 2;  //event |= valid pad command
 				do {
@@ -804,25 +961,12 @@ int MenuParty(PARTYINFO Info)
 
 			for (i = 0, y = mSprite_Y1 + FONT_HEIGHT / 2; i < menu_count; i++) {
 				cmd = menu_items[i];
-				if (cmd == CREATE)
-					strcpy(tmp, LNG(Create));
-				else if (cmd == REMOVE)
-					strcpy(tmp, LNG(Remove));
-				else if (cmd == RENAME)
-					strcpy(tmp, LNG(Rename));
-				else if (cmd == INJECT_HEADER)
-					strcpy(tmp, LNG(Inject_Header));
-				else if (cmd == VIEW_SYSTEM_CNF)
-					strcpy(tmp, LNG(View_SYSTEM_CNF));
-				else if (cmd == FORMAT)
-					strcpy(tmp, LNG(Format));
-
 				if (enable[cmd])
 					color = setting->color[COLOR_TEXT];
 				else
 					color = setting->color[COLOR_FRAME];
 
-				printXY(tmp, mSprite_X1 + 2 * FONT_WIDTH, y, color, TRUE, 0);
+				printXY(labels[cmd], mSprite_X1 + 2 * FONT_WIDTH, y, color, TRUE, 0);
 				y += FONT_HEIGHT;
 			}
 			if (sel < menu_count)
@@ -853,9 +997,11 @@ int MenuParty(PARTYINFO Info)
 		event = 0;
 	}  //ends while
 	// Only release VMCs for a partition operation, never just for browsing.
-	unmountAll();
-	unmountParty(0);
-	unmountParty(1);
+	if (menu_items[sel] != FORMAT && menu_items[sel] != REPAIR_PASSWORDS && menu_items[sel] != ENABLE_HDD_BOOT) {
+		unmountAll();
+		unmountParty(0);
+		unmountParty(1);
+	}
 	return menu_items[sel];
 }
 //------------------------------
@@ -870,7 +1016,7 @@ static int MenuHeaderSource(const char **source_device)
 	int x, y, i, sel, count;
 	int menu_len, menu_ch_w, menu_ch_h;
 	int mSprite_X1, mSprite_Y1, mSprite_X2, mSprite_Y2;
-	int event, post_event = 0;
+	int event, post_event = 0, ready = 0;
 
 	if (source_device == NULL)
 		return -1;
@@ -899,8 +1045,7 @@ static int MenuHeaderSource(const char **source_device)
 	sel = 0;
 	event = 1;
 	while (1) {
-		waitPadReady(0, 0);
-		if (readpad()) {
+		if (readHddPrompt(&ready)) {
 			if (new_pad & PAD_UP) {
 				event |= 2;
 				sel--;
@@ -974,7 +1119,7 @@ static int MenuHeaderInjectMode(void)
 	int x, y, i, sel, count;
 	int menu_len, menu_ch_w, menu_ch_h;
 	int mSprite_X1, mSprite_Y1, mSprite_X2, mSprite_Y2;
-	int event, post_event = 0;
+	int event, post_event = 0, ready = 0;
 
 	count = 0;
 	items[count++] = LNG(Header_Inject_This_Partition);
@@ -996,8 +1141,7 @@ static int MenuHeaderInjectMode(void)
 	sel = 0;
 	event = 1;
 	while (1) {
-		waitPadReady(0, 0);
-		if (readpad()) {
+		if (readHddPrompt(&ready)) {
 			if (new_pad & PAD_UP) {
 				event |= 2;
 				sel--;
@@ -1061,55 +1205,6 @@ static int MenuHeaderInjectMode(void)
 //------------------------------
 //endfunc MenuHeaderInjectMode
 //--------------------------------------------------------------
-int CreateParty(char *party, int size)
-{
-	int i, num = 1, ret = 0;
-	//	int  remSize = size-2048;
-	char tmpName[MAX_ENTRY];
-	//	t_hddFilesystem hddFs[MAX_PARTITIONS];
-
-	tmpName[0] = 0;
-	sprintf(tmpName, "%s", party);
-	for (i = 0; i < MAX_PARTITIONS; i++) {
-		if (!strcmp(PartyInfo[i].Name, tmpName)) {
-			sprintf(tmpName, "%s%d", party, num);
-			num++;
-		}
-	}
-	strcpy(party, tmpName);
-
-	if (!ConfirmProtectedPartitionCreate(party, 0))
-		return HDD_PARTITION_CREATE_CANCELLED;
-
-	drawMsg(LNG(Creating_New_Partition));
-
-	/*	if(remSize <= 0)*/
-	ret = hddMakeFilesystem(size, party, FS_GROUP_APPLICATION);
-	/*	else{
-		ret = hddMakeFilesystem(2048, party, FS_GROUP_APPLICATION);
-		hddGetFilesystemList(hddFs, MAX_PARTITIONS);
-		for(i=0; i<MAX_PARTITIONS; i++){
-			if(!strcmp(hddFs[i].filename+5, party))
-				ret = hddExpandFilesystem(&hddFs[i], remSize);
-		}
-	}*/
-
-	if (ret > 0) {
-		GetHddInfo();
-		drawMsg(LNG(New_Partition_Created));
-	} else {
-		drawMsg(LNG(Failed_Creating_New_Partition));
-	}
-
-	WaitTime = Timer();
-	while (Timer() < WaitTime + 1500)
-		;  // print operation result during 1.5 sec.
-
-	return ret;
-}
-//------------------------------
-//endfunc CreateParty
-//--------------------------------------------------------------
 static int CreatePartyExact(const char *party, int size, int skip_instead_of_cancel)
 {
 	char party_name[MAX_PART_NAME + 1];
@@ -1130,6 +1225,12 @@ static int CreatePartyExact(const char *party, int size, int skip_instead_of_can
 
 	if (ret > 0) {
 		GetHddInfo();
+		if (ret != size) {
+			char warning[120];
+			snprintf(warning, sizeof(warning), LNG(HDD_Allocated), ret, size);
+			DebugDisp(warning);
+			return -ENOSPC;
+		}
 		drawMsg(LNG(New_Partition_Created));
 	} else {
 		drawMsg(LNG(Failed_Creating_New_Partition));
@@ -1143,6 +1244,26 @@ static int CreatePartyExact(const char *party, int size, int skip_instead_of_can
 }
 //------------------------------
 //endfunc CreatePartyExact
+
+int CreateParty(char *party, int size)
+{
+	int i, num = 1;
+	char tmpName[MAX_ENTRY];
+
+	tmpName[0] = 0;
+	sprintf(tmpName, "%s", party);
+	for (i = 0; i < MAX_PARTITIONS; i++) {
+		if (!strcmp(PartyInfo[i].Name, tmpName)) {
+			sprintf(tmpName, "%s%d", party, num);
+			num++;
+		}
+	}
+	strcpy(party, tmpName);
+
+	return CreatePartyExact(party, size, 0);
+}
+//------------------------------
+//endfunc CreateParty
 //--------------------------------------------------------------
 int RemoveParty(PARTYINFO Info)
 {
@@ -1217,6 +1338,8 @@ int RenameParty(PARTYINFO Info, char *newName)
 	if (ret == 0) {
 		strncpy(PartyInfo[Info.Count].Name, newName, MAX_PART_NAME);
 		PartyInfo[Info.Count].Name[MAX_PART_NAME] = '\0';
+		if (systemPasswordIndex(Info.Name) >= 0 || systemPasswordIndex(newName) >= 0)
+			GetHddInfo();
 		drawMsg(LNG(Partition_Renamed));
 	} else {
 	end2:
@@ -1332,31 +1455,6 @@ int ExpandParty(PARTYINFO Info, int size)
 //------------------------------
 //endfunc ExpandParty
 //--------------------------------------------------------------
-int FormatHdd(void)
-{
-	int ret = 0;
-
-	drawMsg(LNG(Formating_HDD));
-
-	ret = hddFormat();
-
-	if (ret == 0) {
-		drawMsg(LNG(HDD_Formated));
-	} else {
-		drawMsg(LNG(HDD_Format_Failed));
-	}
-
-	WaitTime = Timer();
-	while (Timer() < WaitTime + 1500)
-		;  // print operation result during 1.5 sec.
-
-	GetHddInfo();
-
-	return ret;
-}
-//------------------------------
-//endfunc FormatHdd
-//--------------------------------------------------------------
 typedef struct
 {
 	int Injected;
@@ -1406,9 +1504,9 @@ static int HeaderCreateMissingDialog(const char *partition_name)
 	const char *labels[3];
 	int sel = 0, a = 6, b = 4, c = 2, n, tw;
 	int i, y, len, ret, labels_width;
-	int event, post_event = 0;
+	int event, post_event = 0, ready = 0;
 
-	snprintf(msg, sizeof(msg), "Create missing partition?\nhdd0:%.*s", MAX_PART_NAME, partition_name);
+	snprintf(msg, sizeof(msg), "%s\nhdd0:%.*s", LNG(Header_Missing), MAX_PART_NAME, partition_name);
 	msg[sizeof(msg) - 1] = '\0';
 
 	labels[0] = LNG(OK);
@@ -1444,8 +1542,7 @@ static int HeaderCreateMissingDialog(const char *partition_name)
 
 	event = 1;
 	while (1) {
-		waitPadReady(0, 0);
-		if (readpad()) {
+		if (readHddPrompt(&ready)) {
 			if (new_pad & PAD_LEFT) {
 				event |= 2;
 				sel--;
@@ -1500,7 +1597,7 @@ static int InjectHeaderIntoPartition(const char *partition_name, const char *sou
 	pfs_files_copied = 0;
 	pfs_copy_error = 0;
 
-	snprintf(msg, sizeof(msg), "Injecting header into hdd0:%s", partition_name);
+	snprintf(msg, sizeof(msg), LNG(Header_Injecting), partition_name);
 	drawMsg(msg);
 
 	ret = InjectHddPartitionHeaderFromSource(partition_name, source_device, source_dir, sizeof(source_dir),
@@ -1525,16 +1622,12 @@ static void ShowHeaderBulkSummary(const HDDHEADERBULKSTATS *stats)
 		return;
 
 	snprintf(DbgMsg, sizeof(DbgMsg),
-	         "Header injection summary\n"
-	         "Injected: %d  Created: %d\n"
-	         "Skipped: %d  Failed: %d\n"
-	         "Invalid header folders: %d\n"
-	         "PFS copy failed: %d%s",
+	         LNG(Header_Summary),
 	         stats->Injected, stats->Created,
 	         stats->Skipped, stats->Failed,
 	         stats->Invalid,
 	         stats->PfsCopyFailed,
-	         stats->Stopped ? "\nStopped." : "");
+	         stats->Stopped ? LNG(Header_Stopped) : "");
 	DebugDisp(DbgMsg);
 }
 
@@ -1554,7 +1647,7 @@ static void InjectMatchingHeadersFromSource(const char *source_device, int creat
 
 	source_count = HddHeaderListSourcePartitions(source_device, hdd_header_source_partitions, MAX_PARTITIONS, &invalid_count);
 	if (source_count < 0) {
-		snprintf(DbgMsg, sizeof(DbgMsg), "Unable to read %s/__Headers/\nError %d", source_device, source_count);
+		snprintf(DbgMsg, sizeof(DbgMsg), LNG(Header_Read_Error), source_device, source_count);
 		DebugDisp(DbgMsg);
 		return;
 	}
@@ -1567,16 +1660,14 @@ static void InjectMatchingHeadersFromSource(const char *source_device, int creat
 
 	if (create_missing) {
 		snprintf(confirm, sizeof(confirm),
-		         "Inject matching headers from %s?\n"
-		         "Missing partitions will be prompted one at a time.",
+		         LNG(Header_Create),
 		         source_device);
 	} else {
 		snprintf(confirm, sizeof(confirm),
-		         "Inject headers into matching partitions from %s?\n"
-		         "Use %s/__Headers/",
+		         LNG(Header_Matching),
 		         source_device, source_device);
 	}
-	if (ynDialog(confirm) != 1)
+	if (hddConfirm(confirm) != 1)
 		return;
 
 	unmountAll();
@@ -1613,7 +1704,7 @@ static void InjectMatchingHeadersFromSource(const char *source_device, int creat
 
 		drawMsg(LNG(Select_New_Partition_Size_In_MB));
 		drawMsg(LNG(Select_New_Partition_Size_In_MB));
-		party_size = sizeSelector(128);
+		party_size = sizeSelector(0);
 		if (party_size <= 0) {
 			stats.Stopped = 1;
 			break;
@@ -1651,7 +1742,7 @@ void hddManager(void)
 	char tmp[MAX_PATH];
 	char tooltip[MAX_TEXT_LINE];
 	int top = 0, rows;
-	int event, post_event = 0;
+	int event, post_event = 0, ready = 0;
 	int browser_sel = 0, browser_nfiles = 0;
 	u64 lastMove;
 	int Treat;
@@ -1667,8 +1758,9 @@ void hddManager(void)
 		int previous = browser_sel;
 
 		//Pad response section
+		// Preserve directional repeat for browsing long partition lists.
 		waitPadReady(0, 0);
-		if (readpad()) {
+		if (promptInputReady(&ready) && readpad()) {
 			if (new_pad) {
 				//printf("Selected Partition: %d\n", browser_sel);
 				event |= 2;  //event |= pad command
@@ -1685,8 +1777,10 @@ void hddManager(void)
 				releaseUsageMounts();
 				return;
 			} else if (new_pad & PAD_L1) {
+				ready = 0;
 				ShowHddStatusInfo();
 			} else if (new_pad & PAD_SQUARE) {
+				ready = 0;
 				if (PartyInfo[browser_sel].Treatment == TREAT_HDL_RAW) {
 					waitForHddUsageProbe();
 					loadHdlInfoModule();
@@ -1700,24 +1794,24 @@ void hddManager(void)
 				} else if (PartyInfo[browser_sel].Treatment == TREAT_HDL_GAME)
 					PartyInfo[browser_sel].Treatment = TREAT_HDL_RAW;  //Press Square again to unload HDL info
 			} else if (new_pad & PAD_R1) {                             //Starts clause for R1 menu
+				ready = 0;
 				ret = MenuParty(PartyInfo[browser_sel]);
 				tmp[0] = 0;
 				if (ret == CREATE) {
 					drawMsg(LNG(Enter_New_Partition_Name));
 					drawMsg(LNG(Enter_New_Partition_Name));
-					if (keyboard(tmp, MAX_PART_NAME) > 0) {
-						partySize = 128;
+					if (keyboardNoRepeat(tmp, MAX_PART_NAME) > 0) {
 						drawMsg(LNG(Select_New_Partition_Size_In_MB));
 						drawMsg(LNG(Select_New_Partition_Size_In_MB));
-						if ((ret = sizeSelector(partySize)) > 0) {
-							if (ynDialog(LNG(Create_New_Partition)) == 1) {
+						if ((ret = sizeSelector(0)) > 0) {
+							if (hddConfirm(LNG(Create_New_Partition)) == 1) {
 								CreateParty(tmp, ret);
 								invalidatePartitionCaches();  //Tell FileBrowser to refresh partition lists
 							}
 						}
 					}
 				} else if (ret == REMOVE) {
-					if (ynDialog(LNG(Remove_Current_Partition)) == 1) {
+					if (hddConfirm(LNG(Remove_Current_Partition)) == 1) {
 						RemoveParty(PartyInfo[browser_sel]);
 						invalidatePartitionCaches();  //Tell FileBrowser to refresh partition lists
 					}
@@ -1726,14 +1820,14 @@ void hddManager(void)
 					drawMsg(LNG(Enter_New_Partition_Name));
 					if (PartyInfo[browser_sel].Treatment == TREAT_HDL_GAME) {  //Rename HDL Game
 						strcpy(tmp, PartyInfo[browser_sel].Game.Name);
-						if (keyboard(tmp, MAX_PART_NAME) > 0) {
-							if (ynDialog(LNG(Rename_Current_Game)) == 1)
+						if (keyboardNoRepeat(tmp, MAX_PART_NAME) > 0) {
+							if (hddConfirm(LNG(Rename_Current_Game)) == 1)
 								RenameGame(PartyInfo[browser_sel], tmp);
 						}
 					} else {  //starts clause for normal partition RENAME
 						strcpy(tmp, PartyInfo[browser_sel].Name);
-						if (keyboard(tmp, MAX_PART_NAME) > 0) {
-							if (ynDialog(LNG(Rename_Current_Partition)) == 1) {
+						if (keyboardNoRepeat(tmp, MAX_PART_NAME) > 0) {
+							if (hddConfirm(LNG(Rename_Current_Partition)) == 1) {
 								RenameParty(PartyInfo[browser_sel], tmp);
 								invalidatePartitionCaches();  //Tell FileBrowser to refresh partition lists
 							}
@@ -1754,12 +1848,13 @@ void hddManager(void)
 
 					if (source_device != NULL && inject_mode == HEADER_INJECT_THIS_PARTITION) {
 						snprintf(confirm, sizeof(confirm),
-						         "Inject APA header into hdd0:%s from %s?\n"
-						         "Use %s/__Headers/%s/\n"
-						         "Required: system.cnf; PS2: icon.sys, list.ico\n"
-						         "Optional: boot.kelf, info.sys, jkt_*.png, BOOT.ELF",
-						         PartyInfo[browser_sel].Name, source_device, source_device, PartyInfo[browser_sel].Name);
-						if (ynDialog(confirm) == 1) {
+						         LNG(Header_Confirm), PartyInfo[browser_sel].Name, source_device,
+						         source_device, PartyInfo[browser_sel].Name);
+						size_t len = strlen(confirm);
+						snprintf(confirm + len, sizeof(confirm) - len,
+						         "\n%s: system.cnf; PS2: icon.sys, list.ico\n%s: boot.kelf, info.sys, jkt_*.png, BOOT.ELF",
+						         LNG(Header_Required), LNG(Header_Optional));
+						if (hddConfirm(confirm) == 1) {
 							unmountAll();
 							unmountParty(0);
 							unmountParty(1);
@@ -1771,14 +1866,14 @@ void hddManager(void)
 							PartyInfo[browser_sel].Usage = 0;
 							if (ret >= 0) {
 								if (pfs_copy_error < 0)
-									snprintf(tmp, sizeof(tmp), "Header injected; PFS copy failed: %d", pfs_copy_error);
+									snprintf(tmp, sizeof(tmp), LNG(Header_Copy_Error), pfs_copy_error);
 								else if (pfs_files_copied > 0)
-									snprintf(tmp, sizeof(tmp), "Header injected; PFS files copied: %d", pfs_files_copied);
+									snprintf(tmp, sizeof(tmp), LNG(Header_Copied), pfs_files_copied);
 								else
-									snprintf(tmp, sizeof(tmp), "Header injected from %s", source_dir);
+									snprintf(tmp, sizeof(tmp), LNG(Header_Done), source_dir);
 								drawMsg(tmp);
 							} else {
-								snprintf(tmp, sizeof(tmp), "Header injection failed: %d", ret);
+								snprintf(tmp, sizeof(tmp), LNG(Header_Error), ret);
 								drawMsg(tmp);
 							}
 							WaitTime = Timer();
@@ -1790,17 +1885,20 @@ void hddManager(void)
 					} else if (source_device != NULL && inject_mode == HEADER_INJECT_MATCHING_CREATE_MISSING) {
 						InjectMatchingHeadersFromSource(source_device, 1);
 					}
+				} else if (ret == REPAIR_PASSWORDS) {
+					if (repairApaPasswords() == -EINPROGRESS)
+						return;
 				} else if (ret == VIEW_SYSTEM_CNF) {
 					unmountAll();
 					unmountParty(0);
 					unmountParty(1);
 					ret = EditHddPartitionHeaderSystemCnf(PartyInfo[browser_sel].Name);
 					if (ret > 0)
-						snprintf(tmp, sizeof(tmp), "SYSTEM.CNF updated");
+						snprintf(tmp, sizeof(tmp), "%s", LNG(Header_Updated));
 					else if (ret == 0)
-						snprintf(tmp, sizeof(tmp), "SYSTEM.CNF unchanged");
+						snprintf(tmp, sizeof(tmp), "%s", LNG(Header_Unchanged));
 					else
-						snprintf(tmp, sizeof(tmp), "SYSTEM.CNF edit failed: %d", ret);
+						snprintf(tmp, sizeof(tmp), LNG(Header_Edit_Error), ret);
 					drawMsg(tmp);
 					WaitTime = Timer();
 					while (Timer() < WaitTime + 1500)
@@ -1809,18 +1907,20 @@ void hddManager(void)
 					drawMsg(LNG(Select_New_Partition_Size_In_MB));
 					drawMsg(LNG(Select_New_Partition_Size_In_MB));
 					partySize = PartyInfo[browser_sel].RawSize;
-					if ((ret = sizeSelector(partySize)) > 0) {
-						if (ynDialog(LNG(Expand_Current_Partition)) == 1) {
+					if ((ret = sizeSelector(partySize)) > partySize) {
+						if (hddConfirm(LNG(Expand_Current_Partition)) == 1) {
 							ret -= partySize;
 							ExpandParty(PartyInfo[browser_sel], ret);
 							invalidatePartitionCaches();  //Tell FileBrowser to refresh partition lists
 						}
 					}
 				} else if (ret == FORMAT) {
-					if (ynDialog(LNG(Format_HDD)) == 1) {
-						FormatHdd();
-						invalidatePartitionCaches();  //Tell FileBrowser to refresh partition lists
-					}
+					hddFormatMenu();
+					invalidatePartitionCaches();
+					GetHddInfo();
+					lastMove = Timer();
+				} else if (ret == ENABLE_HDD_BOOT) {
+					enableHddBoot();
 				}
 			}  //Ends clause for R1 menu
 		}      //ends pad response section
@@ -1841,7 +1941,7 @@ void hddManager(void)
 
 			y = Menu_start_y;
 
-			snprintf(c, sizeof(c), "%s: %d %s", LNG(HDD_STATUS), hddRealStatus, GetHddStatusShortText(hddRealStatus));
+			FormatHddStatus(c, sizeof(c));
 			x = ((((SCREEN_WIDTH / 2 - 25) - Menu_start_x) / 2) + Menu_start_x) - (strlen(c) * FONT_WIDTH) / 2;
 			printXY(c, x, y, setting->color[COLOR_TEXT], TRUE, 0);
 
@@ -1854,15 +1954,8 @@ void hddManager(void)
 			             SCREEN_MARGIN, y - 6,
 			             SCREEN_WIDTH / 2 - 20, y - 4);
 
-			if (hddConnected == 0)
-				sprintf(c, "%s:  %s / %s:  %s",
-				        LNG(CONNECTED), LNG(NO), LNG(FORMATED), LNG(NO));
-			else if ((hddConnected == 1) && (hddFormated == 0))
-				sprintf(c, "%s:  %s / %s:  %s",
-				        LNG(CONNECTED), LNG(YES), LNG(FORMATED), LNG(NO));
-			else if (hddFormated == 1)
-				sprintf(c, "%s:  %s / %s:  %s",
-				        LNG(CONNECTED), LNG(YES), LNG(FORMATED), LNG(YES));
+			snprintf(c, sizeof(c), "%s:  %s / %s:  %s", LNG(CONNECTED), hddConnected ? LNG(YES) : LNG(NO),
+			         LNG(FORMATED), hddFilesystem ? LNG(YES) : hddProbeError < 0 ? "?" : LNG(NO));
 
 			x = ((((SCREEN_WIDTH / 2 - 25) - Menu_start_x) / 2) + Menu_start_x) - (strlen(c) * FONT_WIDTH) / 2;
 			printXY(c, x, y, setting->color[COLOR_TEXT], TRUE, ((SCREEN_WIDTH / 2 - 20) - SCREEN_MARGIN - 2 * FONT_WIDTH));
@@ -1880,11 +1973,15 @@ void hddManager(void)
 			             SCREEN_MARGIN, y - 6,
 			             SCREEN_WIDTH / 2 - 20, y - 4);
 
-			if (hddFormated == 1) {
-
-				sprintf(c, "%s: %u %s", LNG(HDD_SIZE), hddSize, LNG(MB));
+			if (hddFilesystem) {
+				if (hddApaSize && hddApaSize < hddSize)
+					sprintf(c, "APA: %u %s", hddApaSize, LNG(MB));
+				else
+					sprintf(c, "%s: %u %s", LNG(HDD_SIZE), hddSize, LNG(MB));
 				x = ((((SCREEN_WIDTH / 2 - 25) - Menu_start_x) / 2) + Menu_start_x) - (strlen(c) * FONT_WIDTH) / 2;
 				printXY(c, x, y, setting->color[COLOR_TEXT], TRUE, ((SCREEN_WIDTH / 2 - 20) - SCREEN_MARGIN - 2 * FONT_WIDTH));
+			}
+			if (hddFilesystem & HDD_FS_APA) {
 				y += FONT_HEIGHT;
 				sprintf(c, "%s: %u %s", LNG(HDD_USED), hddUsed, LNG(MB));
 				printXY(c, x, y, setting->color[COLOR_TEXT], TRUE, ((SCREEN_WIDTH / 2 - 20) - SCREEN_MARGIN - 2 * FONT_WIDTH));
@@ -2101,10 +2198,11 @@ void hddManager(void)
 				        LNG(Unload_HDL_Game_Info));
 				strcat(tooltip, tmp);
 			}
-			setScrTmp(LNG(PS2_HDD_MANAGER), tooltip);
-
-		}  //ends if(event||post_event)
-		drawScr();
+			setScrTmp(hddManagerTitle(), tooltip);
+			drawScr();
+		} else {
+			drawMsg(hddManagerTitle());
+		}
 		post_event = event;
 		event = 0;
 	}  //ends while

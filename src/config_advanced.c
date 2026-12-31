@@ -34,7 +34,7 @@ static int normalizeHideHddMode(int mode)
 }
 
 static const char *hide_hdd_mode_names[HIDE_HDD_COUNT] = {
-	"Show All",
+	NULL,
 	"hdd1",
 	"hdd0/1",
 	"ata1",
@@ -45,7 +45,8 @@ static const char *hide_hdd_mode_names[HIDE_HDD_COUNT] = {
 
 static const char *getHideHddModeDisplayName(int mode)
 {
-	return hide_hdd_mode_names[normalizeHideHddMode(mode)];
+	const char *name = hide_hdd_mode_names[normalizeHideHddMode(mode)];
+	return name ? name : LNG(Adv_All);
 }
 
 static int getConfigAdvancedItemY(int s)
@@ -82,10 +83,10 @@ void Config_Advanced(void)
 	const char *psu_nooverwrite_label = LNG(Create_New_PSU_if_filename_exists);
 	const char *pathpad_lock_label = LNG(Lock_Main_LaunchKey_PathPad_Paths);
 	const char *fb_noicons_label = LNG(Disable_Icons_in_File_Browser);
-	const char *hide_hdd_label = "Hide HDD";
-	const char *disable_ember_label = "Disable EMBER support";
-	const char *disable_popstarter_label = "Disable POPSTARTER support";
-	const char *disable_neutrino_label = "Disable NEUTRINO support";
+	const char *hide_hdd_label = LNG(Adv_Hide_HDD);
+	const char *disable_ember_label = LNG(Adv_Ember);
+	const char *disable_popstarter_label = LNG(Adv_POPSTARTER);
+	const char *disable_neutrino_label = LNG(Adv_NEUTRINO);
 
 	event = 1;
 	s = CONFIG_ADVANCED_FIRST;

@@ -14,7 +14,7 @@
 #define ULE_VERSION_DEBUG_SUFFIX ""
 #endif
 
-#define ULE_VERSION "v4.85_R3Z" ULE_VERSION_DEBUG_SUFFIX
+#define ULE_VERSION "v4.90_R3Z" ULE_VERSION_DEBUG_SUFFIX
 //#ifndef ULE_VERDATE
 //#define ULE_VERDATE __DATE__
 //#endif
@@ -483,6 +483,7 @@ int setupPad(void);
 int readpad(void);
 u32 readPadButtonsHeld(void);
 int readpad_no_KB(void);
+int readpad_noKBnoRepeat(void);
 int readpad_noRepeat(void);
 void clearPadPressState(void);
 void waitPadReady(int port, int slot);
@@ -539,6 +540,8 @@ char *makeHostPath(char *dp, char *sp);
 int ynDialog(const char *message);
 void nonDialog(char *message);
 int keyboard(char *out, int max);
+int keyboardNoRepeat(char *out, int max);
+int promptInputReady(int *ready);
 void genLimObjName(char *uLE_path, int reserve);
 int genFixPath(const char *inp_path, char *gen_path);
 /* mode must use fileXio-compatible flags (FIO_O_*). */
@@ -569,6 +572,8 @@ int setFileList(const char *path, const char *ext, FILEINFO *files, int cnfmode)
 /* hdd.c */
 void DebugDisp(char *Message);
 void hddManager(void);
+const char *hddManagerTitle(void);
+int readHddPrompt(int *ready);
 void waitForHddUsageProbe(void);
 
 /* editor.c */

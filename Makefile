@@ -33,7 +33,8 @@ EE_OBJS = main.o main_actions.o main_boot.o main_modules.o main_menu.o main_titl
 	poweroff_irx.o iomanx_irx.o filexio_irx.o ps2dev9_irx.o dev9_poweroff_irx.o \
 	ps2hdd_irx.o ps2fs_irx.o usbd_irx.o mcman_irx.o mcserv_irx.o \
 	cdvd_irx.o xparam_irx.o vmcman_irx.o ps2kbd_irx.o \
-	hdd.o hdd_header_injector.o hdl_rpc.o hdl_info_irx.o editor.o editor_menu.o editor_input.o editor_rules.o editor_file.o timer.o icon.o lang.o popstarter.o popstarter_path.o popstarter_vcd.o popstarter_gameid.o popstarter_elf.o ember.o \
+	hdd.o libhdd.o hdd_filesystem.o hdd_format_menu.o hdd_format.o hdd_format_ps2.o hdd_format_recovery.o \
+	hdd_format_upcase.o hdd_apa_boundary.o hdd_format_irx.o hdd_header_injector.o hdl_rpc.o hdl_info_irx.o editor.o editor_menu.o editor_input.o editor_rules.o editor_file.o timer.o icon.o lang.o popstarter.o popstarter_path.o popstarter_vcd.o popstarter_gameid.o popstarter_elf.o ember.o \
 	font_uLE.o makeicon.o chkesr.o allowdvdv_irx.o \
 	exploit_system_xlf_header.o exploit_xsystem_xlf_header.o exploit_dtl_system_xlf_header.o exploit_xlf_body.o \
 	exploit_osdsys_kernel.o exploit_osd110_kernel.o \
@@ -50,7 +51,7 @@ EE_MATH_LIB := -lmf
 endif
 
 # Newer PS2SDK libpatches can have backward intra-archive references.
-EE_LIBS = -Wl,--start-group -lgskit -ldmakit -lmc -lhdd -lkbd $(EE_MATH_LIB) \
+EE_LIBS = -Wl,--start-group -lgskit -ldmakit -lmc -lkbd $(EE_MATH_LIB) \
 			-lcdvd -lc -lfileXio -lpatches -lpoweroff -ldebug -lz
 EE_CFLAGS := -mgpopt -G10240 -G0 -DNEWLIB_PORT_AWARE -D_EE
 
@@ -118,8 +119,13 @@ else
     EE_OBJS += pad.o
 endif
 
+# ATAD is used for DESR repartitioning and by builds without ATA_BD.
+ifneq ($(DVRP)-$(EXFAT),0-1)
+    EE_OBJS += ps2atad_irx.o
+endif
+
 ifeq ($(DVRP),1)
-    EE_OBJS += ps2atad_irx.o dvrdrv_irx.o dvrfile_irx.o dvrmisc_irx.o rmmanx_irx.o psx_remote.o
+    EE_OBJS += hdd_format_psx.o dvrdrv_irx.o dvrfile_irx.o dvrmisc_irx.o rmmanx_irx.o psx_remote.o
     EE_LIBS += -lrm
     EE_CFLAGS += -DDVRP
     HAS_DVRP = -DVRP
@@ -361,6 +367,7 @@ clean:
 	$(MAKE) -C iop/oldlibs/libcdvd clean
 	$(MAKE) -C iop/oldlibs/ps2ftpd clean
 	$(MAKE) -C iop/ps2hdd_osd clean
+	$(MAKE) -C iop/hdd_format clean
 	$(MAKE) -C iop/dev9_poweroff clean
 	@rm -f githash.h $(EE_BIN) $(EE_BIN_PKD)
 	@rm -rf $(EE_OBJS_DIR)
@@ -386,8 +393,14 @@ info2:
 	$(info MMCE=$(MMCE), IOP_RESET=$(IOP_RESET))
 
 #special recipe for compiling and dumping obj to subfolder
+$(EE_OBJS_DIR)lang.o: $(wildcard Lang/*.LNG)
+$(EE_OBJS_DIR)hdd.o: include/hdd_system_passwords.h include/hdd_format.h
+
 $(EE_OBJS_DIR)%.o: $(EE_SRC_DIR)%.c | $(EE_OBJS_DIR)
 	@echo -e "\033[1m CC  - $@\033[0m"
+	$(EE_CC) $(EE_CFLAGS) $(EE_INCS) -c $< -o $@
+
+$(EE_OBJS_DIR)libhdd.o: ee_libs/hdd/libhdd.c include/hdd_format.h | $(EE_OBJS_DIR)
 	$(EE_CC) $(EE_CFLAGS) $(EE_INCS) -c $< -o $@
 
 $(EE_OBJS_DIR)libsecr.o: $(SECR_LIB_SOURCE) | $(EE_OBJS_DIR)
