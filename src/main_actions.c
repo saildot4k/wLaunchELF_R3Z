@@ -226,52 +226,48 @@ static const char *copyNeutrinoArgPath(const char *path, char *buffer, size_t bu
 	return buffer;
 }
 
-static const char *normalizeNeutrinoMediaPath(const char *path, char *buffer, size_t buffer_size)
+static int prepareNeutrinoMediaPath(const char *path, char buffer[MAX_PATH], int *allow_dev9)
 {
 	const char *suffix;
 	const char *prefix;
-	int unit;
+	int unit, len;
 
-	if (path == NULL || path[0] == '\0' || buffer == NULL || buffer_size == 0)
-		return path;
+	*allow_dev9 = 0;
+	if (!strncmp(path, "dvr_hdd0:/", 10)) {
+#ifdef DVRP
+		/* Neutrino detects DVR from dvr_pfsN: and always shares DEV9. */
+		return genFixPath(path, buffer) >= 0;
+#else
+		return 0;
+#endif
+	}
 
-	unit = 0;
 	if (parseDeviceUnitPath(path, "usb", 3, &unit, &suffix) ||
 	    parseDeviceUnitPath(path, "mass", 4, &unit, &suffix)) {
 		prefix = "usb";
 	} else if (parseDeviceUnitPath(path, "ata", 3, &unit, &suffix)) {
 		prefix = "ata";
+		*allow_dev9 = 1;
 	} else if (parseDeviceUnitPath(path, "mx4sio", 6, &unit, &suffix)) {
 		prefix = "mx4sio";
 	} else if (parseDeviceUnitPath(path, "udpbd", 5, &unit, &suffix)) {
 		prefix = "udpbd";
+		*allow_dev9 = 1;
 	} else if (parseDeviceUnitPath(path, "udpfs", 5, &unit, &suffix)) {
 		prefix = "udpfs";
+		*allow_dev9 = 1;
 	} else if (parseDeviceUnitPath(path, "mmce", 4, &unit, &suffix)) {
 		prefix = "mmce";
 	} else {
-		return normalizeNeutrinoArgPath(path, buffer, buffer_size);
+		copyNeutrinoArgPath(path, buffer, MAX_PATH);
+		return 1;
 	}
 
 	if (*suffix == '\0')
 		suffix = "/";
 
-	snprintf(buffer, buffer_size, "%s:%s", prefix, suffix);
-	return buffer;
-}
-
-static const char *copyNeutrinoMediaPath(const char *path, char *buffer, size_t buffer_size)
-{
-	const char *normalized_path;
-
-	if (buffer == NULL || buffer_size == 0)
-		return path;
-
-	normalized_path = normalizeNeutrinoMediaPath(path, buffer, buffer_size);
-	if (normalized_path != buffer)
-		snprintf(buffer, buffer_size, "%s", (normalized_path != NULL) ? normalized_path : "");
-
-	return buffer;
+	len = snprintf(buffer, MAX_PATH, "%s:%s", prefix, suffix);
+	return len >= 0 && len < MAX_PATH;
 }
 
 static int copyPathDirectory(const char *path, char *buffer, size_t buffer_size)
@@ -477,7 +473,7 @@ static int prepareConfiguredElfLaunch(const char *elf_path, char *fullpath, size
 			snprintf(fullpath, fullpath_size, "%s", elf_path);
 		pathSep = strchr(fullpath, '/');
 		if (pathSep && (pathSep - fullpath < 7) && pathSep[-1] == ':')
-			strcpy(fullpath + (pathSep - fullpath), pathSep + 1);
+			memmove(pathSep, pathSep + 1, strlen(pathSep));
 		return 1;
 	}
 
@@ -529,7 +525,7 @@ static int LaunchNeutrinoIso(const char *iso_path, char *message, size_t message
 	static NEUTRINO_OPTION_ARGS option_args;
 	NEUTRINO_LAUNCH_OPTIONS options;
 	char gameID[NEUTRINO_GAME_ID_SIZE];
-	int have_gameid, show_gameid;
+	int have_gameid, show_gameid, allow_dev9;
 	char *args[3 + NEUTRINO_OPTION_ARGC_MAX];
 	int exec_kind, option_argc, i, argc = 3;
 
@@ -545,7 +541,11 @@ static int LaunchNeutrinoIso(const char *iso_path, char *message, size_t message
 		return 1;
 	}
 
-	if (!showNeutrinoLaunchOptions(iso_path, &options)) {
+	if (!prepareNeutrinoMediaPath(iso_path, iso_arg, &allow_dev9)) {
+		snprintf(message, message_size, "Cannot resolve ISO path: %s", iso_path);
+		return 1;
+	}
+	if (!showNeutrinoLaunchOptions(iso_path, allow_dev9, &options)) {
 		message[0] = '\0';
 		return 1;
 	}
@@ -559,7 +559,6 @@ static int LaunchNeutrinoIso(const char *iso_path, char *message, size_t message
 	}
 
 	copyNeutrinoArgPath(setting->neutrino_file, neutrino_arg0, sizeof(neutrino_arg0));
-	copyNeutrinoMediaPath(iso_path, iso_arg, sizeof(iso_arg));
 	copyNeutrinoArgPath(neutrino_fullpath, cwd_path, sizeof(cwd_path));
 	if (!copyPathDirectory(cwd_path, cwd_path, sizeof(cwd_path)) ||
 	    snprintf(cwd_arg, sizeof(cwd_arg), "-cwd=%s", cwd_path) >= (int)sizeof(cwd_arg)) {
@@ -859,7 +858,7 @@ Recurse_for_ESR:  //Recurse here for PS2Disc command with ESR disc
 			goto ELFnotFound;
 		pathSep = strchr(fullpath, '/');
 		if (pathSep && (pathSep - fullpath < 7) && pathSep[-1] == ':')
-			strcpy(fullpath + (pathSep - fullpath), pathSep + 1);
+			memmove(pathSep, pathSep + 1, strlen(pathSep));
 		goto ELFchecked;
 	} else if (!strncmp(path, "ata", 3)) {
 		char *pathSep;
@@ -882,7 +881,7 @@ Recurse_for_ESR:  //Recurse here for PS2Disc command with ESR disc
 			strcpy(fullpath, path);
 		pathSep = strchr(fullpath, '/');
 		if (pathSep && (pathSep - fullpath < 7) && pathSep[-1] == ':')
-			strcpy(fullpath + (pathSep - fullpath), pathSep + 1);
+			memmove(pathSep, pathSep + 1, strlen(pathSep));
 		goto ELFchecked;
 	} else if (!strncmp(path, "mass", 4)) {
 		char *pathSep;

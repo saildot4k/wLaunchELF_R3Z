@@ -27,12 +27,7 @@ ministack and UDPFS IOMAN modules retain their current build/fallback paths.
 The historical SMAP's SHA-256 is
 `4b81d9bf0c176d3291258eb97f6188a2bb935a69ae4cba13546b51d603ee1a09`.
 
-Run `python3 tests/test_udpfs_smap_fifo_tail.py` and
-`python3 tests/test_udpfs_smap_startup.py` for host simulations of the production
-functions, including negative controls reproducing the original defects.
-`CC` selects a host C compiler. These tests do not emulate a physical console.
-
-After building, run:
+After building, run the following command to verify the embedded driver.
 
 ```sh
 python3 scripts/check_udpfs_smap.py iop/__generated/udpfs_smap.irx UNC-BOOT*.ELF

@@ -67,16 +67,8 @@ the current mount must be mounted again before editing.
 
 ## Validation
 
-Run `python3 tests/run_save_tests.py` on a host with a C compiler, Python 3.9+
-and zlib development headers/library. `CC`, `CFLAGS` and `SAVE_TEST_LIBS` can
-select an alternate compiler and library location.
-
-Tests cover every new save/card output format, MAX/CBS/XPS decoding, bounds and
-filename rejection, fragmented PS1 saves, full cards, duplicate names, wrong-card
-rejection before writes, partial-import cleanup, and failed/cancelled VMC edits.
-OpenSSL, when present, supplies an independent AES reference for PSV signatures;
-Python supplies independent SHA-1/HMAC and SHA-256 references. Real PS1/PS2 cards
-and PS3/PSP/emulator interoperability still need hardware testing.
+Testing on physical PS1 and PS2 memory cards is still pending, as are
+compatibility checks with PS3, PSP and emulators.
 
 ## Credits
 

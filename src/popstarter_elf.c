@@ -122,7 +122,7 @@ static int preparePopstarterElfLaunch(const char *path, char *fullpath, size_t f
 			return POPSTARTER_ERR_OPEN_POPSTARTER;
 		pathSep = strchr(fullpath, '/');
 		if (pathSep && (pathSep - fullpath < 7) && pathSep[-1] == ':')
-			strcpy(fullpath + (pathSep - fullpath), pathSep + 1);
+			memmove(pathSep, pathSep + 1, strlen(pathSep));
 		return POPSTARTER_OK;
 	}
 
@@ -140,7 +140,7 @@ static int preparePopstarterElfLaunch(const char *path, char *fullpath, size_t f
 			snprintf(fullpath, fullpath_size, "%s", path);
 		pathSep = strchr(fullpath, '/');
 		if (pathSep && (pathSep - fullpath < 7) && pathSep[-1] == ':')
-			strcpy(fullpath + (pathSep - fullpath), pathSep + 1);
+			memmove(pathSep, pathSep + 1, strlen(pathSep));
 		return POPSTARTER_OK;
 	}
 

@@ -76,5 +76,3 @@ Comparisons ignore filename/extension case. Extensionless files sort before file
 
 Type ordering follows Launchstation's File Browser implementation:
 https://github.com/saildot4k/Launchstation/blob/master/src/dash_browser.c
-
-Host regression tests: python3 tests/test_gui_sort.py (requires Python 3 and a native C compiler).

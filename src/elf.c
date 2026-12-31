@@ -768,11 +768,9 @@ void RunLoaderElfWithArg0(char *filename, char *party, const char *selected_path
                           const char *arg0_path, int exec_kind, int reboot_iop_elf_load)
 {
 	char *argv[ELFLOAD_MAX_ARGC], bootpath[256];
-	static char exec_target[MAX_PATH];
 	static char exec_arg0[MAX_PATH];
 	static char explicit_arg0[MAX_PATH];
 	static char loader_arg[12];
-	const char *normalized_path = NULL;
 	const char *handoff_path = NULL;
 	int argc;
 	int cleanup_hdd_launch;
@@ -781,22 +779,20 @@ void RunLoaderElfWithArg0(char *filename, char *party, const char *selected_path
 	char dvr_pfs_name[10] = "dvr_pfs0:";
 #endif
 
-	if (selected_path != NULL && selected_path[0] != '\0')
-		normalized_path = normalizeExecArg0Path(selected_path, exec_arg0, sizeof(exec_arg0));
 	if (arg0_path != NULL && arg0_path[0] != '\0') {
 		snprintf(explicit_arg0, sizeof(explicit_arg0), "%s", arg0_path);
 		handoff_path = explicit_arg0;
-	} else
-		handoff_path = normalized_path;
-	snprintf(exec_target, sizeof(exec_target), "%s", filename);
+	} else if (selected_path != NULL && selected_path[0] != '\0')
+		handoff_path = normalizeExecArg0Path(selected_path, exec_arg0, sizeof(exec_arg0));
+
+	/* -la=A skips the loader target. Only the app's argv[0] uses compatibility
+	 * aliases, since massN: can refer to a different BDM volume than usbN:. */
+	argv[0] = filename;
 	cleanup_hdd_launch = isHddPartyPath(party);
-	if (exec_kind == 1 && normalized_path != NULL && !strncmp(normalized_path, "mass", 4))
-		snprintf(exec_target, sizeof(exec_target), "%s", normalized_path);
 	DPRINTF("RunLoaderElf: exec_kind=%d reboot_iop=%d target='%s' handoff='%s' party='%s'\n",
 	        exec_kind, reboot_iop_elf_load, filename,
 	        (handoff_path != NULL) ? handoff_path : "",
 	        (party != NULL) ? party : "");
-	DPRINTF("RunLoaderElf: loader target='%s'\n", exec_target);
 #ifdef DVRP
 	dvr_pfs_ix = (party != NULL) ? getDVRPPartyMountIndex(party) : -1;
 	if (dvr_pfs_ix >= 0)
@@ -819,7 +815,6 @@ void RunLoaderElfWithArg0(char *filename, char *party, const char *selected_path
 			sprintf(bootpath, "%s:%s", party, filename);
 		}
 
-		argv[0] = exec_target;
 		if (isExplicitHddHandoffPath(handoff_path))
 			argv[1] = (char *)handoff_path;
 		else
@@ -840,14 +835,12 @@ void RunLoaderElfWithArg0(char *filename, char *party, const char *selected_path
 		} else {
 			sprintf(bootpath, "%s:%s", party, filename);
 		}
-		argv[0] = exec_target;
 		if ((handoff_path != NULL) && !strncmp(handoff_path, "dvr_hdd0:/", 10))
 			argv[1] = (char *)handoff_path;
 		else
 			argv[1] = bootpath;
 #endif
 	} else {
-		argv[0] = exec_target;
 		argv[1] = (char *)((handoff_path != NULL) ? handoff_path : filename);
 	}
 

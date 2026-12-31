@@ -680,7 +680,7 @@ int genFixPath(const char *inp_path, char *gen_path)
 			strcpy(gen_path, fatfs_path);
 			fatfs_sep = strchr(gen_path, '/');
 			if (fatfs_sep && (fatfs_sep - gen_path < 7) && fatfs_sep[-1] == ':')
-				strcpy(gen_path + (fatfs_sep - gen_path), fatfs_sep + 1);
+				memmove(fatfs_sep, fatfs_sep + 1, strlen(fatfs_sep));
 		}
 		//end of clause for using a USB alias path
 
@@ -692,7 +692,7 @@ int genFixPath(const char *inp_path, char *gen_path)
 		else {
 			pathSep = strchr(gen_path, '/');
 			if (pathSep && (pathSep - gen_path < 7) && pathSep[-1] == ':')
-				strcpy(gen_path + (pathSep - gen_path), pathSep + 1);
+				memmove(pathSep, pathSep + 1, strlen(pathSep));
 		}
 #else
 		if (pathSep && (pathSep - uLE_path < 7) && pathSep[-1] == ':')
@@ -714,7 +714,7 @@ int genFixPath(const char *inp_path, char *gen_path)
 		strcpy(gen_path, canonical_path);
 		pathSep = strchr(gen_path, '/');
 		if (pathSep && (pathSep - gen_path < 7) && pathSep[-1] == ':')
-			strcpy(gen_path + (pathSep - gen_path), pathSep + 1);
+			memmove(pathSep, pathSep + 1, strlen(pathSep));
 
 #ifdef MX4SIO
 	} else if (!strncmp(uLE_path, "mx4sio", 6)) {

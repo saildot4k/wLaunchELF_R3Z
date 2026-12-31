@@ -62,7 +62,18 @@ When launching an ELF, tap Confirm to use your configured **Reboot IOP when load
 
 ### Neutrino ISO launch options
 
-Selecting an ISO opens a launch-options screen with game compatibility toggles, Video Mode and Video Compatibility selectors, Debug Colors, and PS2 Logo. Use Left/Right to cycle the two video settings, then choose Run or Cancel. Choices reset each time and are never saved.
+Selecting an ISO opens a launch-options screen with game compatibility toggles, Video Mode and Video Compatibility selectors, Debug Colors, and PS2 Logo. Use Left/Right or Confirm to cycle selectors, then choose Run or Cancel. Choices reset each time and are never saved.
+
+For ISO paths starting with `ata`, `udpbd`, or `udpfs`, the **DEV9** selector controls which hardware the game can use.
+
+| Setting | Effect |
+| --- | --- |
+| Auto | Omits `-dev9` so Neutrino can apply its defaults and per-game settings. |
+| Hide | `-dev9=hide` hides the network adapter and internal HDD from the game. |
+| Share | `-dev9=share` lets the game use the hardware Neutrino leaves free. |
+| Online | `-dev9=online` lets the game share Neutrino's network connection. This is experimental and behaves like Share when Neutrino uses only the HDD. |
+
+On PSX DVR, the launcher passes ISOs in `__xcontents` and `__xdata` to Neutrino as `dvr_pfs0:` and `dvr_pfs1:` respectively. Neutrino always shares DEV9 on DVR, so the selector is hidden.
 
 Configure the Neutrino ELF path in Startup Settings. Supported compatibility modes are 0, 2, 3, 5, and 7; mode 1 is Neutrino's dummy entry and is omitted. The available arguments follow [Neutrino's usage documentation](https://github.com/ps2max32/neutrino#usage-instructions).
 
