@@ -88,7 +88,7 @@ int LaunchPopstarterVcd(const char *path, char *message, size_t message_size)
 		unmountAll();
 	CleanUpForExec();
 	if (show_launch_gameid)
-		displayRetroGemGameID(launch_gameid, 2);
+		displayRetroGemGameID(launch_gameid, 1);
 	RunLoaderElf(popstarter_fullpath, popstarter_party, arg0, exec_kind, reboot_iop_elf_load);
 	return POPSTARTER_OK;
 

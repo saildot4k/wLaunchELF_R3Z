@@ -588,7 +588,7 @@ static int LaunchNeutrinoIso(const char *iso_path, char *message, size_t message
 	show_gameid = have_gameid && !setting->cdrom_disable_gameid;
 	CleanUpForExec();
 	if (show_gameid)
-		displayRetroGemGameID(gameID, 2);
+		displayRetroGemGameID(gameID, 1);
 	RunLoaderElfWithArgs(neutrino_fullpath, neutrino_party, argc, args, 0);
 	return 1;
 }
@@ -978,7 +978,7 @@ Recurse_for_ESR:  //Recurse here for PS2Disc command with ESR disc
 
 			CleanUpForExec();
 			if (have_disc_gameid && !setting->cdrom_disable_gameid)
-				displayRetroGemGameID(disc_gameid, 2);
+				displayRetroGemGameID(disc_gameid, 1);
 			LoadExecPS2("rom0:PS1DRV", 2, args);
 			sprintf(ctx->main_msg, "PS1DRV %s", LNG(Failed));
 			goto Done_PS2Disc;
@@ -1174,7 +1174,7 @@ Recurse_for_ESR:  //Recurse here for PS2Disc command with ESR disc
 			x = ember_launch ? 0 : launch_iop_reset;
 			CleanUpForExec();
 			if (show_launch_gameid)
-				displayRetroGemGameID(launch_gameid, 2);
+				displayRetroGemGameID(launch_gameid, 1);
 			if (ember_arg0[0] != '\0')
 				RunLoaderElfWithArg0(fullpath, party, path, ember_arg0, t, x);
 			else
