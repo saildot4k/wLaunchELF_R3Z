@@ -20,6 +20,8 @@ Drivers load on demand for maximum compatibility and initial boot speed.
 
 UDPFS uses a [source-built SMAP driver](iop/udpfs_smap/ORIGIN.md) that preserves the final byte of odd-length network reads.
 
+In **Network Settings**, Save writes `IPCONFIG.DAT` and applies the changes immediately. Return or Triangle applies edits for the current session only. If a running network driver needs new settings, wLE-R3Z resets the IOP and restarts networking. This interrupts active transfers and unmounts partitions and virtual memory cards. UDPFS uses only the IP address. The optional Ethernet stack also uses the netmask and gateway.
+
 [^1]: MMCE and MX4SIO will incure an IOP reboot as the 2 are incompatible.
 
 [^2]: Dual HDD/ATA support is built in for future development.
@@ -37,6 +39,8 @@ UDPFS uses a [source-built SMAP driver](iop/udpfs_smap/ORIGIN.md) that preserves
 - All config options exposed in gui
 - HDD/ATA drives hidden for deckard ps2 (SCPH-75K+)
 - Xfrom/dvr_hdd0 hidden from non-PSX consoles
+- On PSX DESR consoles, press Power on the front panel or remote to shut down from wLE-R3Z, even when booted from a memory card or USB. The top status line shows **Powering off...** before storage shuts down.
+- Both R3Z builds support the built-in PSX DESR infrared receiver in remote modes 1, 2 and 3. Enter confirms and Return cancels. Cross/Back and Circle follow the controller's Pad mapping setting. View acts as Square and Option acts as Triangle.
 - Dual hdd support
 - multi-usb support
 - HDD Manager can inject APA partition headers
@@ -55,6 +59,27 @@ UDPFS uses a [source-built SMAP driver](iop/udpfs_smap/ORIGIN.md) that preserves
 - Organize OSDSYS/HOSDSYS MC/HDD browser by altering timestamps on root of memcard and `hdd0:__common:pfs:/*`
   - Sort order: Manual, A-Z, Z-A, SAS Timestamps (should ignore game saves)
 
+
+### FTP Server
+
+Open **File Browser → MISC → FTP Server**. Connect to the displayed IP address on port **21** with an anonymous FTP login. Use a trusted LAN. Anyone who can reach the server can read, change or delete files on the exported devices, including PSX flash.
+
+The panel shows the number of connected PCs, active transfers, bytes transferred in KB and the three most recent commands in console time. Login commands are omitted. Press **Cancel** to close connections, release mounted partitions and return to wLE-R3Z. Cancel follows the Circle/Cross swap setting. Stopping during an upload can leave a partial file.
+
+FTP takes exclusive control until it stops. The browser, launches, HDD tools and background memory-card polling are paused. The IOP resets on entry and exit. UDPFS, HOST, NetFS and UDP debug output are unavailable during FTP. MMCE, MX4SIO, virtual cards and raw device aliases are excluded. The configured Cancel button and power controls remain available.
+
+| FTP path | Availability |
+| --- | --- |
+| `/mc0/`, `/mc1/`, `/usb0/`, `/usb1/` | Available memory cards and USB filesystems |
+| `/hdd0/<partition>/`, `/hdd1/<partition>/` | Existing PFS partitions on supported consoles |
+| `/ata0/`, `/ata1/` | Mounted FAT/exFAT filesystems on supported consoles |
+| `/xfrom0/`, `/dvr_hdd0/__xcontents/`, `/dvr_hdd0/__xdata/` | PSX DESR only, when the corresponding drivers are available |
+
+The HDD roots only list partitions. Upload to a path such as `/hdd0/__common/file.elf`. FTP cannot create or overwrite a partition. The console ROM check applies even when the browser is set to show all devices.
+
+The FTP service and status protocol are adapted from [R3LaunchELF](https://github.com/saildot4k/R3LaunchELF/tree/b0e683efd9f6a18708b2c9152dd4e251125f8c1e/iop/oldlibs/ps2ftpd). FTP loads NetMan, SMAP, PS2IP-NM and PS2FTPD in that order. PS2FTPD reads and writes devices directly on the IOP with a shared 32 KiB buffer. The file browser's 1 MiB copy buffer lives on the EE and is separate from FTP.
+
+The FTP-only USB host, physical memory-card, ATA and HDD modules in `iop/__precompiled/ftp_*.irx` come from [R3LaunchELF's driver sources](https://github.com/saildot4k/R3LaunchELF/tree/b0e683efd9f6a18708b2c9152dd4e251125f8c1e/iop). Normal builds use the included modules. To regenerate them with the PS2 toolchain, run `sh scripts/rebuild-ftp-drivers.sh /path/to/R3LaunchELF` with a local checkout containing the pinned revision.
 
 ### ELF launch IOP reset override
 

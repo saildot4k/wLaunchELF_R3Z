@@ -2,6 +2,7 @@
 //File name:   draw.c
 //--------------------------------------------------------------
 #include "launchelf.h"
+#include "init.h"
 #include "draw_private.h"
 #include "main_title.h"
 
@@ -157,7 +158,7 @@ void drawOpSprite(u64 color, int x1, int y1, int x2, int y2)
 	gsKit_prim_sprite(gsGlobal, x1, y1, x2, y2, 0, color);
 }
 //--------------------------------------------------------------
-void drawMsg(const char *msg)
+static void queueStatusMessage(const char *msg)
 {
 	menu_title_right_status[0] = '\0';
 	strncpy(LastMessage, msg, MAX_TEXT_LINE);
@@ -166,7 +167,22 @@ void drawMsg(const char *msg)
 	           SCREEN_WIDTH, Frame_start_y);
 	printXY(msg, SCREEN_MARGIN, Menu_message_y, setting->color[COLOR_SELECT], TRUE, 0);
 	drawMenuTitleRightStatus();
+}
+//--------------------------------------------------------------
+void drawMsg(const char *msg)
+{
+	queueStatusMessage(msg);
 	drawScr();
+}
+//--------------------------------------------------------------
+void drawPowerOffMessage(void)
+{
+	// Present the status before storage teardown without re-entering
+	// drawScr(), which polls the power button itself.
+	queueStatusMessage(LNG(Powering_Off_Console));
+	gsKit_queue_exec(gsGlobal);
+	gsKit_finish();
+	gsKit_sync_flip(gsGlobal);
 }
 //--------------------------------------------------------------
 void drawLastMsg(void)
@@ -215,6 +231,7 @@ void clrScr(u64 color)
 //--------------------------------------------------------------
 void drawScr(void)
 {
+	pollPowerOff();
 	updateDynamicMenuTitleLine();
 
 	if (updateScr_2) {  //Did we render anything last time

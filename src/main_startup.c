@@ -15,7 +15,7 @@ static unsigned short ROMVersion;
 static int hide_hdd_ata_devices = -1;
 static int ip_config_cached = FALSE;
 
-static void normalizeBootPath(char *path);
+static void normalizeBootPath(char *path, size_t capacity);
 static int isSlashRootedBootPathDevice(const char *path);
 static int isDevicePathTerminator(char c);
 static int isBootUsbMassPath(const char *path);
@@ -23,7 +23,6 @@ static int isBootAtaPath(const char *path);
 static int isBootHddPath(const char *path);
 static int isBootXfromPath(const char *path);
 static void initializeBootExecPath(void);
-static void buildBootBlockPath(char *dst, size_t dst_size, const char *prefix, const char *partition, const char *path_part);
 static int getRomverPrefixNumber(void);
 
 static void refreshIpConfigRuntimeState(void)
@@ -308,7 +307,16 @@ static void initializeBootExecPath(void)
 //------------------------------
 //endfunc initializeBootExecPath
 //---------------------------------------------------------------------------
-static void normalizeBootPath(char *path)
+void normalizeXfromPath(char *path, size_t capacity)
+{
+	// OSDMenu uses xfrom:, while the browser displays the explicit unit.
+	if (!strncmp(path, "xfrom:", 6) && strlen(path) + 1 < capacity) {
+		memmove(path + 6, path + 5, strlen(path + 5) + 1);
+		path[5] = '0';
+	}
+}
+
+static void normalizeBootPath(char *path, size_t capacity)
 {
 	char *colon;
 	int i;
@@ -326,14 +334,15 @@ static void normalizeBootPath(char *path)
 		memmove(path + 4, path + 5, strlen(path + 5) + 1);
 
 	// Legacy ATA alias normalization: ata:/path -> ata0:/path
-	if (!strncmp(path, "ata:", 4) && strlen(path) + 1 < MAX_PATH) {
+	if (!strncmp(path, "ata:", 4) && strlen(path) + 1 < capacity) {
 		memmove(path + 4, path + 3, strlen(path + 3) + 1);
 		path[3] = '0';
 	}
 
+	normalizeXfromPath(path, capacity);
 	colon = strchr(path, ':');
 	if (colon != NULL && colon[1] != '\0' && colon[1] != '/' &&
-	    isSlashRootedBootPathDevice(path) && strlen(path) + 1 < MAX_PATH) {
+	    isSlashRootedBootPathDevice(path) && strlen(path) + 1 < capacity) {
 		memmove(colon + 2, colon + 1, strlen(colon + 1) + 1);
 		colon[1] = '/';
 	}
@@ -418,61 +427,27 @@ static int isBootXfromPath(const char *path)
 //------------------------------
 //endfunc isBootXfromPath
 //---------------------------------------------------------------------------
-static void buildBootBlockPath(char *dst, size_t dst_size, const char *prefix, const char *partition, const char *path_part)
+// argv[0] uses device:partition:pfs:/path. Only the browser and config
+// code use device:/partition/path internally.
+static void resolveBootPfsPath(char *path)
 {
-	size_t len;
-	size_t chunk;
-	size_t room;
+	char *pfs = strpbrk(path, ":/");
+	char *file;
 
-	if (dst == NULL || dst_size == 0)
+	if (pfs == NULL || pfs == path || strncmp(pfs, ":pfs:", 5))
 		return;
 
-	if (prefix == NULL)
-		prefix = "";
-	if (partition == NULL)
-		partition = "";
-	if (path_part == NULL)
-		path_part = "";
-
-	dst[0] = '\0';
-	len = 0;
-
-	room = dst_size - 1 - len;
-	chunk = strlen(prefix);
-	if (chunk > room)
-		chunk = room;
-	memcpy(dst + len, prefix, chunk);
-	len += chunk;
-	dst[len] = '\0';
-
-	room = dst_size - 1 - len;
-	chunk = strlen(partition);
-	if (chunk > room)
-		chunk = room;
-	memcpy(dst + len, partition, chunk);
-	len += chunk;
-	dst[len] = '\0';
-
-	if (path_part[0] != '/') {
-		room = dst_size - 1 - len;
-		chunk = strlen("/");
-		if (chunk > room)
-			chunk = room;
-		memcpy(dst + len, "/", chunk);
-		len += chunk;
-		dst[len] = '\0';
-	}
-
-	room = dst_size - 1 - len;
-	chunk = strlen(path_part);
-	if (chunk > room)
-		chunk = room;
-	memcpy(dst + len, path_part, chunk);
-	len += chunk;
-	dst[len] = '\0';
+	// Removing :pfs: leaves room for both directory separators.
+	file = pfs + 5;
+	if (*file == '/')
+		file++;
+	memmove(path + 1, path, pfs - path);
+	path[0] = '/';
+	pfs[1] = '/';
+	memmove(pfs + 2, file, strlen(file) + 1);
 }
 //------------------------------
-//endfunc buildBootBlockPath
+//endfunc resolveBootPfsPath
 //---------------------------------------------------------------------------
 enum BOOT_DEVICE prepareBootDeviceAndPath(const char *arg0, char *boot_path, size_t boot_path_len)
 {
@@ -488,9 +463,9 @@ enum BOOT_DEVICE prepareBootDeviceAndPath(const char *arg0, char *boot_path, siz
 		snprintf(LaunchElfDir, sizeof(LaunchElfDir), "%s", arg0);
 		if (boot_path != NULL && boot_path_len > 0)
 			snprintf(boot_path, boot_path_len, "%s", arg0);
-		normalizeBootPath(LaunchElfDir);
+		normalizeBootPath(LaunchElfDir, sizeof(LaunchElfDir));
 		if (boot_path != NULL && boot_path_len > 0)
-			normalizeBootPath(boot_path);
+			normalizeBootPath(boot_path, boot_path_len);
 
 		if (isBootUsbMassPath(LaunchElfDir)) {
 			boot = BOOT_DEVICE_MASS;
@@ -499,6 +474,13 @@ enum BOOT_DEVICE prepareBootDeviceAndPath(const char *arg0, char *boot_path, siz
 #ifdef XFROM
 		} else if (console_is_PSX && isBootXfromPath(LaunchElfDir)) {
 			boot = BOOT_DEVICE_XFROM;
+#endif
+#ifdef DVRP
+		} else if (console_is_PSX && !strncmp(LaunchElfDir, "dvr_hdd0:", 9)) {
+			resolveBootPfsPath(LaunchElfDir + 9);
+			boot = BOOT_DEVICE_DVRP;
+		} else if (console_is_PSX && (!strncmp(LaunchElfDir, "dvr_pfs0:", 9) || !strncmp(LaunchElfDir, "dvr_pfs1:", 9))) {
+			boot = BOOT_DEVICE_DVRP;
 #endif
 #ifdef MMCE
 		} else if (!strncmp(LaunchElfDir, "mmce", 4)) {
@@ -513,26 +495,8 @@ enum BOOT_DEVICE prepareBootDeviceAndPath(const char *arg0, char *boot_path, siz
 		} else if (!strncmp(LaunchElfDir, "cd", 2)) {
 			boot = BOOT_DEVICE_CDVD;
 			snprintf(LaunchElfDir, sizeof(LaunchElfDir), "%s", "mc0:/SYS-CONF/");  //Default to mc0 as a writable location.
-		} else if (isBootHddPath(LaunchElfDir) && boot_path != NULL && boot_path_len > 0) {
-			//Booting from the HDD requires special handling for HDD-based paths.
-			char hdd_prefix[7];
-			char temp[MAX_PATH];
-			char *t;
-			/* Change boot_path to contain a path to the block device.
-				Standard HDD path format: hddN:partition:pfs:path/to/file
-				However, (older) homebrew may not use this format. */
-			snprintf(hdd_prefix, sizeof(hdd_prefix), "hdd%c:/", LaunchElfDir[3]);
-			snprintf(temp, sizeof(temp), "%s", boot_path + 5);  //Skip "hddN:" when copying.
-			t = strchr(temp, ':');                              //Check if the separator between the block device & the path exists.
-				if (t != NULL) {
-					char *path_part;
-					*(t) = 0;                      //If it does, get the block device name.
-					path_part = strchr(t + 1, ':');  //Get the path to the file
-					if (path_part != NULL) {
-						buildBootBlockPath(LaunchElfDir, sizeof(LaunchElfDir), hdd_prefix, temp, path_part + 1);
-					}
-				}
-
+		} else if (isBootHddPath(LaunchElfDir)) {
+			resolveBootPfsPath(LaunchElfDir + 5);
 			boot = BOOT_DEVICE_HDD;
 		}
 	}
@@ -593,6 +557,11 @@ void bringUpBootDeviceStack(enum BOOT_DEVICE boot_device)
 		case BOOT_DEVICE_HDD:
 			loadHddModules();
 			break;
+#ifdef DVRP
+		case BOOT_DEVICE_DVRP:
+			loadDVRPHddModules();
+			break;
+#endif
 		case BOOT_DEVICE_XFROM:
 #ifdef XFROM
 			loadFlashModules();

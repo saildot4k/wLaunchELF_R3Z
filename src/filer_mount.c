@@ -128,27 +128,17 @@ int getDVRPPartyMountIndex(const char *party)
 #ifdef DVRP
 int mountDVRPParty(const char *party)
 {
-	int i;
+	// DVRFILE fixes __xcontents at dvr_pfs0: and __xdata at dvr_pfs1:.
+	// Always resolve by partition, regardless of which volume was used last.
+	int unit = getDVRPPartyMountIndex(party);
 
-	for (i = 0; i < MOUNT_LIMIT; i++) {  //Here we check already mounted PFS indexes
-		if (!strcmp(party, mountedDVRPParty[i]))
-			goto return_i;
-	}
-
-	i = getDVRPPartyMountIndex(party);
-	if (i < 0) {
+	if (unit < 0)
 		return -1;
-	}
-	strcpy(mountedDVRPParty[i], party);
-return_i:
-	latestDVRPMount = i;
-	return i;
+	latestDVRPMount = unit;
+	return unit;
 }
 void unmountDVRPParty(int party_ix)
 {
-	if (party_ix < MOUNT_LIMIT) {
-		mountedDVRPParty[party_ix][0] = 0;
-	}
 	if (latestDVRPMount == party_ix)
 		latestDVRPMount = -1;
 }
@@ -183,13 +173,8 @@ void unmountAll(void)
 	}
 	latestMount = -1;
 #ifdef DVRP
-	for (i = 0; i < MOUNT_LIMIT; i++) {
-		if (mountedDVRPParty[i][0] != 0) {
-			mountedDVRPParty[i][0] = 0;
-		}
-	}
 	latestDVRPMount = -1;
-	#endif
+#endif
 }
 static int getHddPartyFromPath(const char *path, char *party, size_t party_size)
 {

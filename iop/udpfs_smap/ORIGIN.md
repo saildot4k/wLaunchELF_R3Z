@@ -24,8 +24,8 @@ and [`5d8515c`](https://github.com/saildot4k/Launchstation/commit/5d8515cae2d481
 `embed.make` always builds this tracked driver. It does not use the ignored
 `thirdparty/` copy or fall back to the historical precompiled SMAP. The existing
 ministack and UDPFS IOMAN modules retain their current build/fallback paths.
-The historical SMAP's SHA-256 is
-`4b81d9bf0c176d3291258eb97f6188a2bb935a69ae4cba13546b51d603ee1a09`.
+The defective precompiled SMAP was removed. The build check keeps its size
+and SHA-256 digest to detect stale copies in unpacked executables.
 
 After building, run the following command to verify the embedded driver.
 

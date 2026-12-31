@@ -6,6 +6,20 @@ from pathlib import Path
 import struct
 
 ROOT = Path(__file__).resolve().parents[1]
+BROKEN_SMAP_SIZE = 8081
+BROKEN_SMAP_SHA256 = "4b81d9bf0c176d3291258eb97f6188a2bb935a69ae4cba13546b51d603ee1a09"
+
+
+def contains_broken_smap(data):
+    # IRX modules are ELF images. Check each possible start, including a
+    # stale second copy alongside the correct driver in an unpacked build.
+    offset = data.find(b"\x7fELF")
+    while offset >= 0:
+        image = data[offset:offset + BROKEN_SMAP_SIZE]
+        if hashlib.sha256(image).hexdigest() == BROKEN_SMAP_SHA256:
+            return True
+        offset = data.find(b"\x7fELF", offset + 4)
+    return False
 
 
 def table(data, magic):
@@ -35,14 +49,13 @@ def verify(module_path, executables):
                 raise ValueError(f"{name} imports absent SMAP ordinal {ordinal}")
             pos += 8
         peers.append((name, peer))
-    old = (ROOT / "iop/__precompiled/udpfs_smap.irx").read_bytes()
-    if module == old:
+    if contains_broken_smap(module):
         raise ValueError("SMAP is still the defective historical module")
     for executable in executables:
         elf = executable.read_bytes()
         if not elf.startswith(b"\x7fELF"):
             raise ValueError(f"{executable}: expected an unpacked ELF")
-        if module not in elf or old in elf:
+        if module not in elf or contains_broken_smap(elf):
             raise ValueError(f"{executable}: fixed SMAP missing or old SMAP still embedded")
         for name, peer in peers:
             if peer not in elf:

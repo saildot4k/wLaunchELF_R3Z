@@ -50,6 +50,7 @@ static int takePreparedElfLaunchIopReset(const char *path)
 //------------------------------
 void CleanUpForExec(void)
 {
+	stopConsoleServices();
 	clrScr(GS_SETREG_RGBA(0x00, 0x00, 0x00, 0));
 	drawScr();
 	clrScr(GS_SETREG_RGBA(0x00, 0x00, 0x00, 0));
@@ -967,7 +968,7 @@ Recurse_for_ESR:  //Recurse here for PS2Disc command with ESR disc
 		}
 		if (BootDiscType == 1) {  //Boot a PS1 disc
 			char disc_gameid[12];
-			int have_disc_gameid;
+			int have_disc_gameid, show_disc_gameid;
 			char *args[2] = {SystemCnf_BOOT, SystemCnf_VER};
 
 			have_disc_gameid = buildLaunchGameID(SystemCnf_BOOT, disc_gameid, sizeof(disc_gameid));
@@ -976,8 +977,9 @@ Recurse_for_ESR:  //Recurse here for PS2Disc command with ESR disc
 				applyXPARAM(disc_gameid);
 			}
 
+			show_disc_gameid = have_disc_gameid && !setting->cdrom_disable_gameid;
 			CleanUpForExec();
-			if (have_disc_gameid && !setting->cdrom_disable_gameid)
+			if (show_disc_gameid)
 				displayRetroGemGameID(disc_gameid, 1);
 			LoadExecPS2("rom0:PS1DRV", 2, args);
 			sprintf(ctx->main_msg, "PS1DRV %s", LNG(Failed));
@@ -1080,6 +1082,12 @@ Recurse_for_ESR:  //Recurse here for PS2Disc command with ESR disc
 
 		CleanUpForExec();
 		ExecOSD(1, args);
+#ifdef FTP_SERVER
+	} else if (!strncmp(path, setting->Misc, strlen(setting->Misc)) &&
+	           !stricmp(path + strlen(setting->Misc), FTP_SERVER_NAME)) {
+		runFtpServer(ctx->main_msg);
+		return;
+#endif
 #ifdef ETH
 	} else if (!stricmp(path, setting->Misc_PS2Net)) {
 		ctx->main_msg[0] = 0;
@@ -1089,8 +1097,10 @@ Recurse_for_ESR:  //Recurse here for PS2Disc command with ESR disc
 #endif
 	} else if (!stricmp(path, setting->Misc_PS2PowerOff)) {
 		ctx->main_msg[0] = 0;
-		drawMsg(LNG(Powering_Off_Console));
-		setupPowerOff();
+		if (!setupPowerOff()) {
+			snprintf(ctx->main_msg, MAX_PATH, "%s %s", LNG(PS2PowerOff), LNG(Failed));
+			return;
+		}
 		closeAllAndPoweroff();
 		return;
 	} else if (!stricmp(path, setting->Misc_HddManager)) {
@@ -1175,10 +1185,12 @@ Recurse_for_ESR:  //Recurse here for PS2Disc command with ESR disc
 			CleanUpForExec();
 			if (show_launch_gameid)
 				displayRetroGemGameID(launch_gameid, 1);
-			if (ember_arg0[0] != '\0')
+			if (ember_arg0[0] != '\0') {
 				RunLoaderElfWithArg0(fullpath, party, path, ember_arg0, t, x);
-			else
-				RunLoaderElf(fullpath, party, path, t, x);
+			} else {
+				// The PS2Disc action is a menu label. The game expects the BOOT2 path.
+				RunLoaderElf(fullpath, party, disc_launch ? fullpath : path, t, x);
+			}
 		}
 	} else {  //Invalid path
 		t = 0;

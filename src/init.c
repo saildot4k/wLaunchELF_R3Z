@@ -1,7 +1,14 @@
 #include "launchelf.h"
 #include "init.h"
+#include "main_startup.h"
+#include "psx_remote.h"
 #include <unistd.h>
 #include <iopcontrol_special.h>
+#include <libpwroff.h>
+#include <pwroff_rpc.h>
+#ifdef DVRP
+#include <librm.h>
+#endif
 
 #define IMPORT_BIN2C(_n) \
     extern u8 _n[];   \
@@ -13,7 +20,6 @@ IMPORT_BIN2C(ps2ip_irx);
 IMPORT_BIN2C(ps2smap_irx);
 IMPORT_BIN2C(ps2host_irx);
 IMPORT_BIN2C(ps2netfs_irx);
-IMPORT_BIN2C(ps2ftpd_irx);
 #endif
 
 #ifdef UDPFS
@@ -63,6 +69,8 @@ IMPORT_BIN2C(ds34bt_irx);
 IMPORT_BIN2C(ps2atad_irx);
 IMPORT_BIN2C(dvrdrv_irx);
 IMPORT_BIN2C(dvrfile_irx);
+IMPORT_BIN2C(dvrmisc_irx);
+IMPORT_BIN2C(rmmanx_irx);
 #endif
 
 #ifdef MMCE
@@ -88,12 +96,25 @@ IMPORT_BIN2C(mcman_irx);
 IMPORT_BIN2C(mcserv_irx);
 IMPORT_BIN2C(allowdvdv_irx);
 
+// Select one image per driver on the fresh IOP. Keep browser and launch
+// sessions on their normal modules, including after an FTP startup failure.
+#if defined(FTP_SERVER) && !defined(NO_IOP_RESET)
+IMPORT_BIN2C(ftp_mcman_irx);
+IMPORT_BIN2C(ftp_usbd_irx);
+IMPORT_BIN2C(ftp_ps2hdd_irx);
+#ifdef EXFAT
+IMPORT_BIN2C(ftp_ata_bd_irx);
+#endif
+#define STORAGE_IRX(name) (ftpSessionActive() ? ftp_##name : name), (ftpSessionActive() ? size_ftp_##name : size_##name)
+#else
+#define STORAGE_IRX(name) name, size_##name
+#endif
+
 /* Runtime init state moved from main.c */
 //State of module collections
 static u8 have_HDD_modules = 0;
 static u8 have_basic_modules = 0;
 static u8 have_filexio_ready = 0;
-static u8 have_filexio_rwbuf_tuned = 0;
 static u8 have_mc_rpc_ready = 0;
 static unsigned int iop_reset_generation = 0;
 
@@ -115,21 +136,21 @@ static u8 have_usb_mass = 0;
 static u8 have_ps2smap = 0;
 static u8 have_ps2host = 0;
 static u8 have_ps2ip = 0;
-static u8 have_NetModules = 0;
 static u8 have_ps2netfs = 0;
+#ifdef ETH
+static char active_smap_config[IPCONF_MAX_LEN];
+#endif
 #ifdef UDPFS
 static u8 have_udpfs_smap = 0;
 static u8 have_udpfs_ministack = 0;
 static u8 have_udpfs_ioman = 0;
+static char active_udpfs_ip[sizeof(ip)];
 #endif
 
-static u8 have_ps2ftpd = 0;
 static u8 have_ps2kbd = 0;
 static u8 have_hdl_info = 0;
 
 //State of Checkable Modules (valid header)
-static u8 have_poweroff = 0;
-static u8 have_ps2dev9 = 0;
 static u8 have_ps2hdd = 0;
 static u8 have_ps2fs = 0;
 static u8 have_vmcman = 0;
@@ -141,6 +162,8 @@ static u8 have_ata_bd = 0;
 #endif
 #ifdef XFROM
 static u8 have_Flash_modules = 0;
+static u8 extflash_loaded = 0;
+static u8 xfromman_loaded = 0;
 static u8 xfromserv_loaded = 0;
 #endif
 static u8 have_secrsif = 0;
@@ -153,19 +176,21 @@ static u8 have_mx4sio = 0;
 #endif
 
 #ifdef DVRP
-static u8 have_DVRP_HDD_modules = 0;
 static u8 have_ps2atad = 0;
 static u8 have_dvrdrv = 0;
 static u8 have_dvrfile = 0;
+static u8 have_dvrmisc = 0;
+static u8 have_rmmanx = 0;
 #endif
 
 //State of whether the UI has been initialized.
 //Use this to determine whether code that loads a device's driver(s) can print onto the screen.
 static u8 is_early_init = 1;
-static u8 done_setupPowerOff = 0;
+static u8 powerRpcReady;
+static u8 psxPowerHandler;
+static volatile u32 powerRequested;
+#define CD_POWER_COMMAND (SIF_CMD_ID_SYSTEM | 0x12)
 
-#define FILEXIO_RWBUF_NET_PRIMARY (128 * 1024)
-#define FILEXIO_RWBUF_NET_FALLBACK (64 * 1024)
 static u8 ps2kbd_opened = 0;
 
 unsigned int getIopResetGeneration(void)
@@ -222,6 +247,7 @@ static void initsbv_patches(void);
 static void load_ps2dev9(void);
 static void prepareDev9Poweroff(void);
 static void stopUsbMassForPoweroff(void);
+static int waitForRpcServer(int server, int attempts);
 #ifdef ETH
 static void load_ps2ip(void);
 #endif
@@ -230,7 +256,6 @@ static void showLoadingModulesMsg(const char *device_name);
 static void showRebootingIopMsg(void);
 static void resetUsbHostControllerBeforeIopReset(void);
 #ifdef ETH
-static void load_ps2ftpd(void);
 static void load_ps2netfs(void);
 #endif
 #ifdef UDPFS
@@ -246,7 +271,6 @@ static void loadKbdModules(void);
 static int pathUsesUsbMass(const char *path);
 void loadUsbModules(void);
 void ensureCoreIoStackReady(void);
-void setupPowerOff(void);
 void startKbd(void);
 void Reset(void);
 static void clearIopModuleState(void);
@@ -272,8 +296,6 @@ static void switchPsxHddDriverStack(int use_dvr_stack);
 #ifdef DS34
 static void stopDs34Input(void);
 #endif
-void closeAllAndPoweroff(void);
-static void poweroffHandler(int i);
 
 void setInitPhaseComplete(void)
 {
@@ -359,11 +381,10 @@ static void load_ps2dev9(void)
 {
 	int ID, rcode;
 
-	if (!have_ps2dev9) {
+	if (!ps2dev9_loaded) {
 		ID = SifExecModuleBuffer(ps2dev9_irx, size_ps2dev9_irx, 0, NULL, &rcode);
 		DPRINTF(" [DEV9]: ID=%d, ret=%d\n", ID, rcode);
 		ps2dev9_loaded = (ID >= 0 && rcode == 0);  //DEV9.IRX must have successfully loaded and returned RESIDENT END.
-		have_ps2dev9 = 1;
 	}
 }
 //------------------------------
@@ -391,7 +412,7 @@ static int haveDev9StorageForPoweroff(void)
 		return 1;
 #endif
 #ifdef DVRP
-	if (have_ps2atad || have_DVRP_HDD_modules)
+	if (have_ps2atad || have_dvrfile)
 		return 1;
 #endif
 
@@ -416,28 +437,24 @@ static void stopUsbMassForPoweroff(void)
 	if (!have_usb_mass)
 		return;
 
-#ifdef EXFAT
-	/*
-	 * With BDMFS active, "mass:" is the shared FAT device prefix. If ATA_BD
-	 * is mounted there, USBMASS_DEVCTL_STOP_ALL reaches ata_bd_stop(), which
-	 * sends an ATA standby command. After DEV9 shutdown that can sit until an
-	 * ATA timeout, so only use this legacy USB stop when ATA_BD is absent.
-	 */
-	if (have_ata_bd) {
-		DPRINTF(" [POWEROFF]: skipping mass stop while ATA_BD is active\n");
-		return;
-	}
-#endif
-
 	fileXioDevctl("mass:", USBMASS_DEVCTL_STOP_ALL, NULL, 0, NULL, 0);
 }
 //------------------------------
 //endfunc stopUsbMassForPoweroff
 //---------------------------------------------------------------------------
+#if defined(ETH) || defined(UDPFS)
+static int networkModuleResident(int id, int result)
+{
+	// MODULE_RESIDENT_END or MODULE_REMOVABLE_END. A positive module ID
+	// alone does not mean the driver stayed resident.
+	return id >= 0 && (result == 0 || result == 2);
+}
+#endif
+
 #ifdef ETH
 static void load_ps2ip(void)
 {
-	int ret, ID __attribute__((unused));
+	int ret = -1, ID;
 
 #if defined(ETH) && defined(UDPFS)
 	switchNetworkStack(NETWORK_STACK_ETH);
@@ -451,7 +468,7 @@ static void load_ps2ip(void)
 	if (!have_ps2ip) {
 		ID = SifExecModuleBuffer(ps2ip_irx, size_ps2ip_irx, 0, NULL, &ret);
 		DPRINTF(" [PS2IP]: ID=%d, ret=%d\n", ID, ret);
-		have_ps2ip = (ID >= 0 && ret >= 0);
+		have_ps2ip = networkModuleResident(ID, ret);
 		if (!have_ps2ip)
 			return;
 	}
@@ -459,7 +476,9 @@ static void load_ps2ip(void)
 		ID = SifExecModuleBuffer(ps2smap_irx, size_ps2smap_irx,
 		                    if_conf_len, &if_conf[0], &ret);
 		DPRINTF(" [SMAP]: ID=%d, ret=%d\n", ID, ret);
-		have_ps2smap = (ID >= 0 && ret >= 0);
+		have_ps2smap = networkModuleResident(ID, ret);
+		if (have_ps2smap)
+			memcpy(active_smap_config, if_conf, sizeof(active_smap_config));
 	}
 }
 #endif
@@ -514,14 +533,14 @@ static int load_ps2hdd_stack(int with_ata_bd)
 	}
 
 	if (!have_ps2hdd) {
-		ID = SifExecModuleBuffer(ps2hdd_irx, size_ps2hdd_irx, sizeof(hddarg), hddarg, &ret);
+		ID = SifExecModuleBuffer(STORAGE_IRX(ps2hdd_irx), sizeof(hddarg), hddarg, &ret);
 		DPRINTF(" [PS2HDD]: ID=%d, ret=%d\n", ID, ret);
-		have_ps2hdd = (ID >= 0 && ret >= 0);
+		have_ps2hdd = (ID >= 0 && ret >= 0 && ret != 1);
 	}
 	if (have_ps2hdd && !have_ps2fs) {
 		ID = SifExecModuleBuffer(ps2fs_irx, size_ps2fs_irx, sizeof(pfsarg), pfsarg, &ret);
 		DPRINTF(" [PS2FS]: ID=%d, ret=%d\n", ID, ret);
-		have_ps2fs = (ID >= 0 && ret >= 0);
+		have_ps2fs = (ID >= 0 && ret >= 0 && ret != 1);
 	}
 	if (have_ps2hdd && have_ps2fs)
 		prepareDev9Poweroff();
@@ -628,6 +647,7 @@ int prepareExploitSignerIop(void)
 	unmountAll();
 	showRebootingIopMsg();
 
+	stopConsoleServices();
 	SifInitRpc(0);
 	resetUsbHostControllerBeforeIopReset();
 	ret = SifIopRebootBuffer(exploit_ioprp_img, size_exploit_ioprp_img);
@@ -672,18 +692,32 @@ int prepareExploitSignerIop(void)
 IMPORT_BIN2C(extflash_irx);
 IMPORT_BIN2C(xfromman_irx);
 IMPORT_BIN2C(xfromserv_irx);
-static void load_pflash(void)
+static int startFlashModule(const char *name, u8 *image, int size)
 {
-	int ID __attribute__((unused)), ret;
-	ID = SifExecModuleBuffer(extflash_irx, size_extflash_irx, 0, NULL, &ret);
-	DPRINTF(" [PFLASH]: ID=%d, ret=%d\n", ID, ret);
-	ID = SifExecModuleBuffer(xfromman_irx, size_xfromman_irx, 0, NULL, &ret);
-	DPRINTF(" [XFROMMAN]: ID=%d, ret=%d\n", ID, ret);
-	ID = SifExecModuleBuffer(xfromserv_irx, size_xfromserv_irx, 0, NULL, &ret);
-	DPRINTF(" [XFROMSERV]: ID=%d, ret=%d\n", ID, ret);
-	xfromserv_loaded = (ID >= 0 && ret == 0);
-	if (xfromserv_loaded)
-		xfromInit(MC_TYPE_MC);
+	int ret = -1;
+	int id = SifExecModuleBuffer(image, size, 0, NULL, &ret);
+	DPRINTF(" [%s]: ID=%d, ret=%d\n", name, id, ret);
+	return id >= 0 && ret == 0;
+}
+
+static int load_pflash(void)
+{
+	// Keep successful stages resident when a later module or RPC bind fails.
+	if (!extflash_loaded)
+		extflash_loaded = startFlashModule("EXTFLASH", extflash_irx, size_extflash_irx);
+	if (!extflash_loaded)
+		return 0;
+	if (!xfromman_loaded)
+		xfromman_loaded = startFlashModule("XFROMMAN", xfromman_irx, size_xfromman_irx);
+	if (!xfromman_loaded)
+		return 0;
+	if (!xfromserv_loaded)
+		xfromserv_loaded = startFlashModule("XFROMSERV", xfromserv_irx, size_xfromserv_irx);
+	if (!xfromserv_loaded)
+		return 0;
+
+	xfromReset();
+	return xfromInit(MC_TYPE_MC) >= 0;
 }
 //------------------------------
 //endfunc load_pflash
@@ -692,7 +726,7 @@ static void load_pflash(void)
 #ifdef ETH
 void load_ps2host(void)
 {
-	int ret, ID __attribute__((unused));
+	int ret = -1, ID;
 
 #if defined(ETH) && defined(UDPFS)
 	switchNetworkStack(NETWORK_STACK_ETH);
@@ -708,7 +742,7 @@ void load_ps2host(void)
 	if (!have_ps2host) {
 		ID = SifExecModuleBuffer(ps2host_irx, size_ps2host_irx, 0, NULL, &ret);
 		DPRINTF(" [PS2HOST]: ID=%d, ret=%d\n", ID, ret);
-		have_ps2host = (ID >= 0 && ret >= 0);
+		have_ps2host = networkModuleResident(ID, ret);
 	}
 }
 //------------------------------
@@ -719,7 +753,7 @@ void load_ps2host(void)
 #ifdef UDPFS
 static void load_udpfs_stack(void)
 {
-	int ret, ID __attribute__((unused));
+	int ret = -1, ID;
 	char ministack_arg[32];
 
 #if defined(ETH) && defined(UDPFS)
@@ -740,7 +774,7 @@ static void load_udpfs_stack(void)
 	if (!have_udpfs_smap) {
 		ID = SifExecModuleBuffer(udpfs_smap_irx, size_udpfs_smap_irx, 0, NULL, &ret);
 		DPRINTF(" [UDPFS_SMAP]: ID=%d, ret=%d\n", ID, ret);
-		have_udpfs_smap = (ID >= 0 && ret >= 0);
+		have_udpfs_smap = networkModuleResident(ID, ret);
 		if (!have_udpfs_smap)
 			return;
 	}
@@ -750,15 +784,16 @@ static void load_udpfs_stack(void)
 		ID = SifExecModuleBuffer(udpfs_ministack_irx, size_udpfs_ministack_irx,
 		                         (int)strlen(ministack_arg) + 1, ministack_arg, &ret);
 		DPRINTF(" [UDPFS_MINISTACK]: ID=%d, ret=%d, arg=%s\n", ID, ret, ministack_arg);
-		have_udpfs_ministack = (ID >= 0 && ret >= 0);
+		have_udpfs_ministack = networkModuleResident(ID, ret);
 		if (!have_udpfs_ministack)
 			return;
+		strcpy(active_udpfs_ip, ip);
 	}
 
 	if (!have_udpfs_ioman) {
 		ID = SifExecModuleBuffer(udpfs_ioman_irx, size_udpfs_ioman_irx, 0, NULL, &ret);
 		DPRINTF(" [UDPFS_IOMAN]: ID=%d, ret=%d\n", ID, ret);
-		have_udpfs_ioman = (ID >= 0 && ret >= 0);
+		have_udpfs_ioman = networkModuleResident(ID, ret);
 	}
 }
 
@@ -770,43 +805,41 @@ int load_udpfs(void)
 //------------------------------
 //endfunc load_udpfs
 //---------------------------------------------------------------------------
-int reloadUdpfsModules(void)
-{
-	resetRuntimeDeviceState(TRUE);
-	load_udpfs_stack();
-	return have_udpfs_ioman;
-}
-//------------------------------
-//endfunc reloadUdpfsModules
-//---------------------------------------------------------------------------
 #endif
 #ifdef DVRP
-static void load_ps2dvr(void)
+static int loadDvrDriver(void)
 {
-	int ret, ID __attribute__((unused));
-
-	if (!have_dvrdrv || !have_dvrfile || !have_ps2hdd || !have_ps2fs)
-		showLoadingModulesMsg("dvr");
-
-	if (!load_ps2hdd_stack(1)) {
-		DPRINTF(" [DVR]: skipping load because HDD stack failed to initialize\n");
-		return;
-	}
+	int id, ret = -1;
 
 	if (!have_dvrdrv) {
-		ID = SifExecModuleBuffer(dvrdrv_irx, size_dvrdrv_irx, 0, NULL, &ret);
-		DPRINTF(" [DVRDRV]: ID=%d, ret=%d\n", ID, ret);
-		have_dvrdrv = (ID >= 0 && ret >= 0);
+		id = SifExecModuleBuffer(dvrdrv_irx, size_dvrdrv_irx, 0, NULL, &ret);
+		DPRINTF(" [DVRDRV]: ID=%d, ret=%d\n", id, ret);
+		have_dvrdrv = (id >= 0 && ret >= 0 && ret != 1);
 	}
-	if (have_dvrdrv && !have_dvrfile) {
-		ID = SifExecModuleBuffer(dvrfile_irx, size_dvrfile_irx, 0, NULL, &ret);
-		DPRINTF(" [DVRFILE]: ID=%d, ret=%d\n", ID, ret);
-		have_dvrfile = (ID >= 0 && ret >= 0);
-	}
+	return have_dvrdrv;
 }
-//------------------------------
-//endfunc load_ps2dvr
-//---------------------------------------------------------------------------
+
+int loadPsxRemoteModules(void)
+{
+	int id, ret = -1;
+
+	// The receiver needs the DVR processor, not the DVR filesystem.
+	if (!console_is_PSX)
+		return 0;
+	load_ps2dev9();
+	if (!ps2dev9_loaded || !loadDvrDriver())
+		return 0;
+	if (!have_dvrmisc) {
+		id = SifExecModuleBuffer(dvrmisc_irx, size_dvrmisc_irx, 0, NULL, &ret);
+		have_dvrmisc = (id >= 0 && ret >= 0 && ret != 1);
+	}
+	if (have_dvrmisc && !have_rmmanx) {
+		id = SifExecModuleBuffer(rmmanx_irx, size_rmmanx_irx, 0, NULL, &ret);
+		have_rmmanx = (id >= 0 && ret >= 0 && ret != 1);
+	}
+	// RMMan_Init waits indefinitely if no remote server is present.
+	return have_rmmanx && waitForRpcServer(RMMANX_RPC_ID, 50);
+}
 #endif
 
 static int vmcmanDeviceRegistered(void)
@@ -875,33 +908,43 @@ int get_vmcman_last_error(void)
 //------------------------------
 //endfunc load_vmcman
 //---------------------------------------------------------------------------
-#ifdef ETH
-static void load_ps2ftpd(void)
+#ifdef FTP_SERVER
+int prepareFtpDevices(void)
 {
-	int ret, ID __attribute__((unused));
-	int arglen;
-	char *arg_p;
+	int devices = 0;
 
-	arg_p = "-anonymous";
-	arglen = strlen(arg_p);
-
-	load_ps2ip();
-	if (!(have_ps2ip && have_ps2smap))
-		return;
-	if (!have_ps2ftpd) {
-		ID = SifExecModuleBuffer(ps2ftpd_irx, size_ps2ftpd_irx, arglen, arg_p, &ret);
-		DPRINTF(" [PS2FTPD]: ID=%d, ret=%d\n", ID, ret);
-		have_ps2ftpd = (ID >= 0 && ret >= 0);
+	rebootIopAndReloadCoreStackSilent();
+	setupPowerOff();
+	if (shouldHideHddAtaDevices()) {
+		devices |= FTP_NO_HDD;
+	} else {
+#ifdef EXFAT
+		loadAtaModules();
+#endif
+		loadHddModules();
+#ifdef DVRP
+		if (console_is_PSX && loadDVRPHddModules())
+			devices |= FTP_DVR;
+#endif
 	}
+	loadUsbModules();
+#ifdef XFROM
+	if (console_is_PSX && loadFlashModules())
+		devices |= FTP_XFROM;
+#endif
+	if (!ps2dev9_loaded)
+		showLoadingModulesMsg("DEV9");
+	load_ps2dev9();
+	return ps2dev9_loaded ? devices : -1;
 }
 #endif
 //------------------------------
-//endfunc load_ps2ftpd
+//endfunc prepareFtpDevices
 //---------------------------------------------------------------------------
 #ifdef ETH
 static void load_ps2netfs(void)
 {
-	int ret, ID __attribute__((unused));
+	int ret = -1, ID;
 
 	load_ps2ip();
 	if (!(have_ps2ip && have_ps2smap))
@@ -909,7 +952,7 @@ static void load_ps2netfs(void)
 	if (!have_ps2netfs) {
 		ID = SifExecModuleBuffer(ps2netfs_irx, size_ps2netfs_irx, 0, NULL, &ret);
 		DPRINTF(" [NETFS]: ID=%d, ret=%d\n", ID, ret);
-		have_ps2netfs = (ID >= 0 && ret >= 0);
+		have_ps2netfs = networkModuleResident(ID, ret);
 	}
 }
 #endif
@@ -952,7 +995,7 @@ static void loadBasicModules(void)
 	DPRINTF("Hello from EE SIO!\n");
 #endif
 
-	id = SifExecModuleBuffer(mcman_irx, size_mcman_irx, 0, NULL, &ret);  //Home
+	id = SifExecModuleBuffer(STORAGE_IRX(mcman_irx), 0, NULL, &ret);
 	DPRINTF(" [MCMAN]: id=%d ret=%d\n", id, ret);
 	//SifLoadModule("rom0:MCMAN", 0, NULL); //Sony
 	id = SifExecModuleBuffer(mcserv_irx, size_mcserv_irx, 0, NULL, &ret);  //Home
@@ -978,27 +1021,19 @@ void ensureCoreIoStackReady(void)
 
 	if (!have_filexio_ready) {
 		fileXioInit();
-		/*
-		 * Use a larger FILEXIO IOP-side RW buffer for better throughput.
-		 * This mainly helps network filesystems (UDPFS/HOST) by reducing
-		 * tiny 16KB IOP write batches.
-		 */
-		if (!have_filexio_rwbuf_tuned) {
-			int rwbuf_ret = fileXioSetRWBufferSize(FILEXIO_RWBUF_NET_PRIMARY);
-			if (rwbuf_ret < 0) {
-				rwbuf_ret = fileXioSetRWBufferSize(FILEXIO_RWBUF_NET_FALLBACK);
-				if (rwbuf_ret < 0) {
-					DPRINTF(" [FILEXIO_RWB]: keeping default (ret=%d)\n", rwbuf_ret);
-				} else {
-					DPRINTF(" [FILEXIO_RWB]: set %d bytes\n", FILEXIO_RWBUF_NET_FALLBACK);
-					have_filexio_rwbuf_tuned = 1;
-				}
-			} else {
-				DPRINTF(" [FILEXIO_RWB]: set %d bytes\n", FILEXIO_RWBUF_NET_PRIMARY);
-				have_filexio_rwbuf_tuned = 1;
-			}
+		// fileXio frees the old buffer first. Recreate its 16 KiB default
+		// if neither larger size fits. PS2FTPD has its own IOP data buffer.
+		static const int sizes[] = {128 * 1024, 64 * 1024, 16 * 1024};
+		for (unsigned int i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
+			int ret = fileXioSetRWBufferSize(sizes[i]);
+			DPRINTF(" [FILEXIO_RWB]: size=%d ret=%d\n", sizes[i], ret);
+			if (ret >= 0)
+				break;
 		}
 		have_filexio_ready = 1;
+		// Restore the DESR button once per IOP reset, after CDVD and fileXio.
+		if (console_is_PSX)
+			setupPowerOff();
 	}
 
 	if (!have_mc_rpc_ready) {
@@ -1255,7 +1290,7 @@ static void loadUsbDModule(void)
 
 	DPRINTF(" [USBD]:\n");
 	if (!have_usbd) {
-		ID = SifExecModuleBuffer(usbd_irx, size_usbd_irx, 0, NULL, &ret);
+		ID = SifExecModuleBuffer(STORAGE_IRX(usbd_irx), 0, NULL, &ret);
 		DPRINTF(" [USBD] ID=%d, ret=%d\n", ID, ret);
 		have_usbd = (ID >= 0 && ret >= 0);
 	}
@@ -1620,13 +1655,13 @@ static void switchPsxHddDriverStack(int use_dvr_stack)
 		return;
 
 	if (use_dvr_stack) {
-		if (have_DVRP_HDD_modules)
+		if (have_dvrfile)
 			return;
 		DPRINTF("Loading PSX DVR HDD stack without resetting IOP\n");
 	} else {
 		if (have_HDD_modules)
 			return;
-		if (!have_DVRP_HDD_modules && !have_dvrdrv && !have_dvrfile)
+		if (!have_dvrdrv && !have_dvrfile)
 			return;
 		DPRINTF("Loading PSX APA HDD stack without resetting IOP\n");
 	}
@@ -1726,7 +1761,7 @@ static int loadAtaBlockDriver(void)
 		return 0;
 	}
 	if (!have_ata_bd) {
-		id = SifExecModuleBuffer(ata_bd_irx, size_ata_bd_irx, 0, NULL, &ret);
+		id = SifExecModuleBuffer(STORAGE_IRX(ata_bd_irx), 0, NULL, &ret);
 		DPRINTF(" [ATA_BD]: id=%d ret=%d\n", id, ret);
 		have_ata_bd = (id >= 0 && ret >= 0);
 		if (have_ata_bd)
@@ -1779,64 +1814,135 @@ void loadHdlInfoModule(void)
 //------------------------------
 //endfunc loadHdlInfoModule
 //---------------------------------------------------------------------------
+// CDVDFSV can report POFFRDY together with command completion, which the
+// normal poweroff.irx callback may miss. Neither callback may touch storage.
+static void requestPowerOff(void *arg)
+{
+	(void)arg;
+	powerRequested = 1;
+}
+
+static void onCdPowerCommand(void *packet, void *arg)
+{
+	(void)packet;
+	requestPowerOff(arg);
+}
+
 void closeAllAndPoweroff(void)
 {
+	u32 status = 0;
+	int retry;
+
+	if (!is_early_init)
+		drawPowerOffMessage();
+	waitForHddUsageProbe();
+
 	if (ps2dev9_loaded) {
-		/* Close all files */
-		fileXioDevctl("pfs:", PDIOC_CLOSEALL, NULL, 0, NULL, 0);
+		if (have_ps2fs)
+			fileXioDevctl("pfs:", PDIOC_CLOSEALL, NULL, 0, NULL, 0);
 #ifdef DVRP
-		fileXioDevctl("dvr_pfs:", PDIOC_CLOSEALL, NULL, 0, NULL, 0);
+		if (have_dvrfile)
+			fileXioDevctl("dvr_pfs:", PDIOC_CLOSEALL, NULL, 0, NULL, 0);
 #endif
-		/*
-		 * Do not load modules here. This function is also used by the
-		 * poweroff.irx callback; slow DEV9 callbacks are cleared when
-		 * HDD/ATA driver stacks load.
-		 */
 		idleDev9StorageForPoweroff();
-
-		/* Switch off DEV9 */
-		while (fileXioDevctl("dev9x:", DDIOC_OFF, NULL, 0, NULL, 0) < 0) {
-		};
 	}
 
-	// As required by some USB HDDs, issue the SCSI STOP UNIT command to avoid causing an emergency park.
+	// mass: may include ATA under BDM, so stop it while DEV9 is still on.
 	stopUsbMassForPoweroff();
-
-	/* Power-off the PlayStation 2 console. */
-	poweroffShutdown();
-}
-//------------------------------
-//endfunc closeAllAndPoweroff
-//---------------------------------------------------------------------------
-static void poweroffHandler(int i)
-{
-	(void)i;
-
-	/*
-	 * poweroff.irx runs this from its callback thread. Do not draw, set up
-	 * modules, or otherwise touch UI state here; MISC/PS2PowerOff does that
-	 * before entering this same shutdown routine.
-	 */
-	closeAllAndPoweroff();
-}
-//------------------------------
-//endfunc poweroffHandler
-//---------------------------------------------------------------------------
-void setupPowerOff(void)
-{
-	int ret, ID __attribute__((unused));
-
-	if (!done_setupPowerOff) {
-		if (!have_poweroff) {
-			ID = SifExecModuleBuffer(poweroff_irx, size_poweroff_irx, 0, NULL, &ret);
-			DPRINTF(" [POWEROFF]: ID=%d, ret=%d\n", ID, ret);
-			have_poweroff = 1;
+	if (ps2dev9_loaded) {
+		for (retry = 0; retry < 100; retry++) {
+			if (fileXioDevctl("dev9x:", DDIOC_OFF, NULL, 0, NULL, 0) >= 0)
+				break;
 		}
-		poweroffInit();
-		poweroffSetCallback((void *)poweroffHandler, NULL);
-		load_ps2dev9();
-		done_setupPowerOff = 1;
 	}
+
+	if (powerRpcReady)
+		poweroffShutdown();
+	else if (psxPowerHandler && (!sceCdPowerOff(&status) || status != 0))
+		DPRINTF(" [POWEROFF]: CDVD shutdown failed (status=%u)\n", (unsigned)status);
+}
+
+void pollPowerOff(void)
+{
+	if ((powerRpcReady || psxPowerHandler) && (psxRemotePowerPressed() || powerRequested)) {
+		powerRequested = 0;
+#ifdef FTP_SERVER
+		if (ftpRequestPowerOff())
+			return;
+#endif
+		closeAllAndPoweroff();
+	}
+}
+
+void stopConsoleServices(void)
+{
+	pollPowerOff();
+	psxRemoteStop();
+	if (psxPowerHandler) {
+		sceSifRemoveCmdHandler(CD_POWER_COMMAND);
+		psxPowerHandler = 0;
+	}
+	if (powerRpcReady) {
+		poweroffSetCallback(NULL, NULL);
+		powerRpcReady = 0;
+	}
+}
+
+static int waitForRpcServer(int server, int attempts)
+{
+	SifRpcClientData_t client __attribute__((aligned(64))) = {0};
+
+	while (attempts-- > 0) {
+		if (sceSifBindRpc(&client, server, 0) >= 0 && client.server != NULL)
+			return 1;
+		if (attempts)
+			DelayThread(1000);
+	}
+	return 0;
+}
+
+int setupPowerOff(void)
+{
+	int id, ret = -1;
+	ee_thread_status_t ui;
+	int thread;
+
+	if (powerRpcReady)
+		return 1;
+
+	if (console_is_PSX && !psxPowerHandler) {
+		u32 status = 0;
+
+		// loadCoreCdvdModule has already initialized CDVD. Restore front-panel
+		// operation before any DVR drivers start, even on a memory card boot.
+		sceSifAddCmdHandler(CD_POWER_COMMAND, onCdPowerCommand, NULL);
+		psxPowerHandler = 1;
+		if (!sceCdNoticeGameStart(0, &status) || status != 0)
+			DPRINTF(" [POWEROFF]: DESR game-mode reset failed (status=%u)\n", (unsigned)status);
+	}
+
+	// Reuse a resident service. poweroffInit waits forever for a missing server.
+	if (!waitForRpcServer(PWROFF_IRX, 1)) {
+		id = SifExecModuleBuffer(poweroff_irx, size_poweroff_irx, 0, NULL, &ret);
+		DPRINTF(" [POWEROFF]: ID=%d, ret=%d\n", id, ret);
+		if (id < 0 || ret != 0 || !waitForRpcServer(PWROFF_IRX, 50))
+			return psxPowerHandler;
+	}
+	if (poweroffInit() < 0)
+		return psxPowerHandler;
+	poweroffSetCallback(requestPowerOff, NULL);
+	powerRpcReady = 1;
+
+	// The RPC thread must preempt a menu busy-waiting for vsync.
+	thread = GetThreadId();
+	if (ReferThreadStatus(thread, &ui) < 0 || ui.current_priority < 2) {
+		if (ChangeThreadPriority(thread, 2) < 0)
+			return 1;
+		ui.current_priority = 2;
+	}
+	if (ui.current_priority <= POWEROFF_THREAD_PRIORITY)
+		poweroffChangeThreadPriority(ui.current_priority - 1);
+	return 1;
 }
 //------------------------------
 //endfunc setupPowerOff
@@ -1873,16 +1979,14 @@ int loadFlashModules(void)
 {
 	if (!console_is_PSX)
 		return 0;
-
+	if (have_Flash_modules)
+		return 1;
 	ensureCoreIoStackReady();
-	if (!have_Flash_modules) {
-		showLoadingModulesMsg("flash");
-		load_ps2dev9();
-		setupPowerOff();
-		load_pflash();
-		have_Flash_modules = TRUE;
-	}
-	return xfromserv_loaded;
+	showLoadingModulesMsg("flash");
+	load_ps2dev9();
+	setupPowerOff();
+	have_Flash_modules = ps2dev9_loaded && load_pflash();
+	return have_Flash_modules;
 }
 //------------------------------
 //endfunc loadFlashModules
@@ -1891,24 +1995,22 @@ int loadFlashModules(void)
 #ifdef DVRP
 int loadDVRPHddModules(void)
 {
-	if (!console_is_PSX)
+	int id, ret = -1;
+
+	// Bring up hdd0: and record the APA/PFS stack before accessing DVR files.
+	if (!console_is_PSX || !loadHddModules())
 		return 0;
+	if (have_dvrfile)
+		return 1;
 
 	switchPsxHddDriverStack(1);
-	ensureCoreIoStackReady();
-	if (!have_DVRP_HDD_modules) {
-		showLoadingModulesMsg("dvr_hdd");
-		setupPowerOff();
-		load_ps2dvr();
-		have_DVRP_HDD_modules = (have_dvrdrv && have_dvrfile);
-		if (have_DVRP_HDD_modules) {
-			sceCdNoticeGameStart(0, NULL);
-		} else {
-			DPRINTF(" [DVR_HDD]: stack incomplete (HDD=%d FS=%d DVRDRV=%d DVRFILE=%d)\n",
-			        have_ps2hdd, have_ps2fs, have_dvrdrv, have_dvrfile);
-		}
-	}
-	return have_DVRP_HDD_modules;
+	showLoadingModulesMsg("dvr_hdd");
+	if (!loadDvrDriver())
+		return 0;
+	id = SifExecModuleBuffer(dvrfile_irx, size_dvrfile_irx, 0, NULL, &ret);
+	DPRINTF(" [DVRFILE]: ID=%d, ret=%d\n", id, ret);
+	have_dvrfile = (id >= 0 && ret >= 0 && ret != 1);
+	return have_dvrfile;
 }
 //------------------------------
 //endfunc loadDVRPHddModules
@@ -1922,20 +2024,55 @@ int loadDVRPHddModules(void)
 void loadNetModules(void)
 {
 	ensureCoreIoStackReady();
-	if (!have_NetModules) {
+	if (!have_ps2netfs) {
 		showLoadingModulesMsg("ps2net");
 
 		getIpConfig();  //RA NB: I always get that info, early in init
 		//             //But sometimes it is useful to do it again (HDD)
 		// Also, my module checking makes some other tests redundant
 		load_ps2netfs();  // loads ps2netfs from internal buffer
-		load_ps2ftpd();   // loads ps2dftpd from internal buffer
-		have_NetModules = (have_ps2netfs && have_ps2ftpd);
 	}
 }
 #endif
 //------------------------------
 //endfunc loadNetModules
+//---------------------------------------------------------------------------
+int reloadNetworkModulesIfNeeded(void)
+{
+	// Both stacks read their settings at module startup. Compare against
+	// what the running driver received, even if saving switched devices.
+#ifdef UDPFS
+	if (have_udpfs_ministack && strcmp(active_udpfs_ip, ip)) {
+#ifdef NO_IOP_RESET
+		return 0;
+#else
+		resetRuntimeDeviceState(TRUE);
+		return load_udpfs();
+#endif
+	}
+#endif
+#ifdef ETH
+	if (have_ps2smap && memcmp(active_smap_config, if_conf, sizeof(if_conf))) {
+#ifdef NO_IOP_RESET
+		return 0;
+#else
+		int restore_host = have_ps2host;
+		int restore_netfs = have_ps2netfs;
+
+		resetRuntimeDeviceState(TRUE);
+		if (restore_host)
+			load_ps2host();
+		if (restore_netfs)
+			loadNetModules();
+		if (!restore_host && !restore_netfs)
+			load_ps2ip();
+		return have_ps2smap && (!restore_host || have_ps2host) &&
+		       (!restore_netfs || have_ps2netfs);
+#endif
+	}
+#endif
+	return 1;
+}
 //---------------------------------------------------------------------------
 void startKbd(void)
 {
@@ -1987,7 +2124,6 @@ static void clearIopModuleState(void)
 {
 	have_basic_modules = 0;
 	have_filexio_ready = 0;
-	have_filexio_rwbuf_tuned = 0;
 	have_mc_rpc_ready = 0;
 	have_cdvd = 0;
 	have_usbd = 0;
@@ -2005,13 +2141,9 @@ static void clearIopModuleState(void)
 	have_udpfs_ioman = 0;
 #endif
 	have_vmcman = 0;
-	have_ps2ftpd = 0;
 	have_ps2kbd = 0;
 	have_hdl_info = 0;
-	have_NetModules = 0;
 	have_HDD_modules = 0;
-	have_poweroff = 0;
-	have_ps2dev9 = 0;
 	have_ps2hdd = 0;
 	have_ps2fs = 0;
 #ifdef EXFAT
@@ -2028,19 +2160,22 @@ static void clearIopModuleState(void)
 #endif
 	resetDriverStackLoadTracking();
 	ps2dev9_loaded = 0;
-	done_setupPowerOff = 0;
+	powerRpcReady = 0;
 	ps2kbd_opened = 0;
 #ifdef XFROM
 	have_Flash_modules = 0;
+	extflash_loaded = 0;
+	xfromman_loaded = 0;
 	xfromserv_loaded = 0;
 #endif
 	have_secrsif = 0;
 	have_exploit_signer_iop = 0;
 #ifdef DVRP
-	have_DVRP_HDD_modules = 0;
 	have_ps2atad = 0;
 	have_dvrdrv = 0;
 	have_dvrfile = 0;
+	have_dvrmisc = 0;
+	have_rmmanx = 0;
 #endif
 	resetUsbMassRuntimeState();
 	invalidatePartitionCaches();
@@ -2053,6 +2188,7 @@ static void clearIopModuleState(void)
 void Reset()
 {
 #ifndef NO_IOP_RESET
+	stopConsoleServices();
 	resetUsbHostControllerBeforeIopReset();
 	SifInitRpc(0);
 	while (!SifIopReset("", 0)) {
@@ -2073,10 +2209,13 @@ int i, d;
 #endif
 
 #ifdef UDPTTY
-int i, d;
-	load_ps2ip();
-	i = SifExecModuleBuffer(&udptty_irx, size_udptty_irx, 0, NULL, &d);
-	DPRINTF(" [UDPTTY]: id=%d, ret=%d\n", i, d);
+	// UDPTTY uses the direct SMAP stack, which conflicts with FTP's NetMan.
+	if (!ftpSessionActive()) {
+		int id __attribute__((unused)), result;
+		load_ps2ip();
+		id = SifExecModuleBuffer(udptty_irx, size_udptty_irx, 0, NULL, &result);
+		DPRINTF(" [UDPTTY]: id=%d, ret=%d\n", id, result);
+	}
 #endif
 	ensureCoreIoStackReady();
 	iop_reset_generation++;

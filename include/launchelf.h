@@ -447,6 +447,7 @@ void drawSprite(u64 color, int x1, int y1, int x2, int y2);
 void drawPopSprite(u64 color, int x1, int y1, int x2, int y2);
 void drawOpSprite(u64 color, int x1, int y1, int x2, int y2);
 void drawMsg(const char *msg);
+void drawPowerOffMessage(void);
 void drawLastMsg(void);
 void setupGS(void);
 void updateScreenMode(void);
@@ -568,6 +569,7 @@ int setFileList(const char *path, const char *ext, FILEINFO *files, int cnfmode)
 /* hdd.c */
 void DebugDisp(char *Message);
 void hddManager(void);
+void waitForHddUsageProbe(void);
 
 /* editor.c */
 enum {

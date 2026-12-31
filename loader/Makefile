@@ -6,8 +6,7 @@ EE_ASFLAGS += -EL -G0
 EE_NEWLIB_NANO ?= 1
 EE_COMPACT_EXECUTABLE ?= 1
 
-# Match OSDMenu's embedded loader placement: reserve 0x80000..0x81500
-# and link the loader body into the BIOS-unused 0x84000..0xa0000 window.
+# Disc launches copy the final handoff to 0x80100 before wiping this window.
 LOADADDR  = 0x84000
 STACKADDR = auto
 STACKSIZE = auto
@@ -23,7 +22,7 @@ EE_LDFLAGS += -s
 
 EE_BIN = loader.elf
 
-EE_OBJS = loader.o
+EE_OBJS = loader.o disc_exec.o
 
 EE_LIBS = -lfileXio
 ifeq ($(DEBUG),1)
@@ -31,6 +30,8 @@ EE_LIBS += -ldebug
 endif
 
 all: $(EE_BIN) check-layout
+
+$(EE_BIN): $(EE_LINKFILE)
 
 check-layout: $(EE_BIN)
 	sh $(LAYOUT_CHECK_SCRIPT) "$(EE_BIN)" "$(EE_NM)" "$(LOADADDR)" "$(STACKADDR)" "$(STACKSIZE)" "$(LOW_MEM_LIMIT)"

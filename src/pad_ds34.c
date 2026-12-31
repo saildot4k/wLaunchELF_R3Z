@@ -3,6 +3,8 @@
 // description: variation of pad.c with support for the PlayStation 3 and 4 dualshock drivers by Alex Parrado
 //---------------------------------------------------------------------------
 #include "launchelf.h"
+#include "init.h"
+#include "psx_remote.h"
 #include <kernel.h>
 #include <timer.h>
 #include <time.h>
@@ -29,11 +31,12 @@ int isRunning;
 u32 readPadButtonsHeld(void)
 {
 	WaitSema(semPoll);
-	return held_buttons;
+	return held_buttons | psxRemoteHeld();
 }
 
 void clearPadPressState(void)
 {
+	psxRemoteClear();
 	memset(old_pad_t, 0, sizeof(old_pad_t));
 	memset(new_pad_t, 0, sizeof(new_pad_t));
 	memset(paddata_t, 0, sizeof(paddata_t));
@@ -178,6 +181,8 @@ int readpad_noKBnoRepeat(void)
 {
 	int port;
 
+	pollPowerOff();
+
 	WaitSema(semPoll);
 
 	for (port = 0; port < 4; port++) {
@@ -188,7 +193,7 @@ int readpad_noKBnoRepeat(void)
 	}                                                                     // ends for
 	new_pad = new_pad_t[0] | new_pad_t[1] | new_pad_t[2] | new_pad_t[3];  // This has only new button bits
 	paddata = paddata_t[0] | paddata_t[1] | paddata_t[2] | paddata_t[3];  // This has all pressed button bits
-	return (ret[0] | ret[1] | ret[2] | ret[3]);
+	return (ret[0] | ret[1] | ret[2] | ret[3]) | psxRemoteMerge(&paddata, &new_pad, 0);
 }
 //------------------------------
 // endfunc readpad_noKBnoRepeat
@@ -201,6 +206,8 @@ int readpad_no_KB(void)
 	static u64 rpt_time[4] = {0, 0, 0, 0};
 	static int rpt_count[4] = {0, 0, 0, 0};
 	int port;
+
+	pollPowerOff();
 
 	WaitSema(semPoll);
 
@@ -261,7 +268,7 @@ int readpad_no_KB(void)
 
 	new_pad = new_pad_t[0] | new_pad_t[1] | new_pad_t[2] | new_pad_t[3];
 	paddata = paddata_t[0] | paddata_t[1] | paddata_t[2] | paddata_t[3];  // This has all pressed button bits
-	return (ret[0] | ret[1] | ret[2] | ret[3]);
+	return (ret[0] | ret[1] | ret[2] | ret[3]) | psxRemoteMerge(&paddata, &new_pad, 1);
 }
 //------------------------------
 // endfunc readpad_no_KB
@@ -464,6 +471,7 @@ int setupPad(void)
 {
 	int ret, i, port, state, modes;
 
+	psxRemoteStart();
 	padInit(0);
 	ds34usb_init();
 	ds34bt_init();

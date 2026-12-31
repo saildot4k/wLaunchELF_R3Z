@@ -11,9 +11,9 @@ typedef struct
 {
 	char Name[MAX_PART_NAME + 1];
 	u64 RawSize;
-	u64 TotalSize;
 	u64 FreeSize;
-	u64 UsedSize;
+	u64 RetryAt;
+	int Usage;  // 0 pending, 1 valid, negative I/O error
 	GameInfo Game;  //Intended for HDL game info, implemented through IRX module
 	int Count;
 	int Treatment;
@@ -71,6 +71,179 @@ static int numParty;
 static u32 hddSize, hddFree, hddFreeSpace, hddUsed;
 static int hddConnected, hddFormated, hddRealStatus;
 static HddHeaderSourcePartition hdd_header_source_partitions[MAX_PARTITIONS];
+
+// The APA directory also needs a free handle. Do not displace the last
+// active partition or a filesystem backing a mounted virtual memory card.
+static int reserveHddSlot(void)
+{
+	int i;
+
+	for (i = 0; i < MOUNT_LIMIT; i++)
+		if (!mountedParty[i][0] && Party_vmcIndex[i] < 0)
+			return i;
+	for (i = 0; i < MOUNT_LIMIT; i++) {
+		if (i == latestMount || Party_vmcIndex[i] >= 0)
+			continue;
+		unmountParty(i);
+		if (!mountedParty[i][0])
+			return i;
+	}
+	return -EBUSY;
+}
+
+static int findUsageMount(const char *party)
+{
+	int i;
+	for (i = 0; i < MOUNT_LIMIT; i++) {
+		if (!strcmp(mountedParty[i], party)) {
+			latestMount = i;
+			return i;
+		}
+	}
+	return -1;
+}
+
+static int readPfsUsage(const char *party, u64 *freeMB)
+{
+	char pfs[] = "pfs0:";
+	int slot = findUsageMount(party);
+	int ret, zones, zoneSize;
+
+	if (slot < 0) {
+		slot = reserveHddSlot();
+		if (slot < 0)
+			return slot;
+		pfs[3] = '0' + slot;
+		// Retain the same access mode as the browser. A bad partition
+		// must not cause retries that evict other working mounts.
+		ret = fileXioMount(pfs, party, FIO_MT_RDWR);
+		if (ret < 0)
+			return ret;
+		strcpy(mountedParty[slot], party);
+		latestMount = slot;
+	}
+	pfs[3] = '0' + slot;
+	zones = fileXioDevctl(pfs, PDIOC_ZONEFREE, NULL, 0, NULL, 0);
+	if (zones < 0)
+		return zones;
+	zoneSize = fileXioDevctl(pfs, PDIOC_ZONESZ, NULL, 0, NULL, 0);
+	if (zoneSize <= 0)
+		return zoneSize < 0 ? zoneSize : -EIO;
+	*freeMB = (u64)zones * zoneSize / MB;
+	return 0;
+}
+
+// Only one probe may use fileXio at a time. Publish its result on the
+// UI thread, against the original selection even if the cursor has moved.
+static int usageThread = -1;
+static struct {
+	char party[sizeof("hdd0:") + MAX_PART_NAME];
+	int index, result;
+	u64 freeMB;
+} probe;
+
+static void probeUsage(void *arg)
+{
+	(void)arg;
+	probe.result = readPfsUsage(probe.party, &probe.freeMB);
+	ExitThread();
+}
+
+static void storeUsage(void)
+{
+	PARTYINFO *part = &PartyInfo[probe.index];
+	int result = probe.result;
+
+	if (result == 0 && (!part->RawSize || probe.freeMB > part->RawSize))
+		result = -EIO;
+	part->RetryAt = 0;
+	if (result == 0) {
+		part->FreeSize = probe.freeMB;
+		part->Usage = 1;
+	} else {
+		part->Usage = result;
+		if (result == -EBUSY || result == -EMFILE || result == -ENFILE || result == -EAGAIN)
+			part->RetryAt = Timer() + 1000;
+	}
+}
+
+static int finishUsageProbe(void)
+{
+	ee_thread_status_t status;
+
+	if (usageThread < 0)
+		return 0;
+	if (ReferThreadStatus(usageThread, &status) >= 0 && status.status != THS_DORMANT)
+		return 0;
+	DeleteThread(usageThread);
+	usageThread = -1;
+	storeUsage();
+	return 1;
+}
+
+void waitForHddUsageProbe(void)
+{
+	while (usageThread >= 0 && !finishUsageProbe())
+		DelayThread(1000);
+}
+
+static void releaseUsageMounts(void)
+{
+	int i;
+	waitForHddUsageProbe();
+	for (i = 0; i < MOUNT_LIMIT; i++)
+		if (mountedParty[i][0] && Party_vmcIndex[i] < 0)
+			unmountParty(i);
+}
+
+static int pollHddUsage(int selected, u64 lastMove)
+{
+	static u8 stack[8192] __attribute__((aligned(16)));
+	ee_thread_status_t ui;
+	ee_thread_t thread = {0};
+	PARTYINFO *part;
+	int redraw = finishUsageProbe();
+	u64 now = Timer();
+
+	if (usageThread >= 0) {
+		// Give the lower-priority worker time even when vsync busy-waits.
+		DelayThread(1000);
+		return 0;
+	}
+	if (selected < 0 || selected >= numParty || now - lastMove < 180)
+		return redraw;
+	part = &PartyInfo[selected];
+	if (part->Treatment != TREAT_PFS)
+		return redraw;
+	if (part->Usage < 0 && (!part->RetryAt || now < part->RetryAt))
+		return redraw;
+
+	snprintf(probe.party, sizeof(probe.party), "hdd0:%s", part->Name);
+	if (part->Usage == 1) {
+		findUsageMount(probe.party);
+		return redraw;
+	}
+	probe.index = selected;
+	probe.result = -EIO;
+	thread.func = (void *)probeUsage;
+	thread.stack = stack;
+	thread.stack_size = sizeof(stack);
+	thread.gp_reg = &_gp;
+	thread.initial_priority = 65;
+	if (ReferThreadStatus(GetThreadId(), &ui) >= 0 && ui.current_priority < 127)
+		thread.initial_priority = ui.current_priority + 1;
+	usageThread = CreateThread(&thread);
+	if (usageThread >= 0) {
+		if (StartThread(usageThread, NULL) >= 0)
+			return redraw;
+		DeleteThread(usageThread);
+		usageThread = -1;
+	}
+	// Low-memory fallback for a kernel that cannot create a worker.
+	probe.result = readPfsUsage(probe.party, &probe.freeMB);
+	storeUsage();
+	return 1;
+}
 
 static int getCenteredListTop(int selected, int count, int rows)
 {
@@ -300,123 +473,94 @@ void DebugDispStat(iox_dirent_t *p)
 //------------------------------
 //endfunc DebugDispStat
 //--------------------------------------------------------------
+static void updateHddFreeSpace(void)
+{
+	hddFreeSpace = (hddSize > hddUsed) ? (hddSize - hddUsed) & 0x7FFFFF80 : 0;
+	hddFree = hddSize ? (hddFreeSpace * 100) / hddSize : 0;
+}
+
 void GetHddInfo(void)
 {
-	iox_dirent_t infoDirEnt;
-	int rv, hddFd = 0, partitionFd, i, Treat = TREAT_NOACCESS, tooManyPartitions;
-	u32 size = 0, zoneFree, zoneSize;
-	char tmp[MAX_PATH];
-	char dbgtmp[MAX_PATH];
-	//	char pfs_str[6];
+	iox_dirent_t entry;
+	int fd, i, ret, sectors;
+	int overflow = 0;
+	char msg[MAX_PATH];
 
-	//	strcpy(pfs_str, "pfs0:");
-	hddSize = 0, hddFree = 0, hddFreeSpace = 0, hddUsed = 0;
-	hddConnected = 0, hddFormated = 0;
-	numParty = 0;
-	tooManyPartitions = 0;
+	hddSize = hddFree = hddFreeSpace = hddUsed = 0;
+	hddConnected = hddFormated = numParty = 0;
+	memset(PartyInfo, 0, sizeof(PartyInfo));
 
 	drawMsg(LNG(Reading_HDD_Information));
 	hddRealStatus = fileXioDevctl("hdd0:", HDIOC_STATUS, NULL, 0, NULL, 0);
-	DPRINTF("HDIOC_STATUS: %d\n", hddRealStatus);
-	if (hddCheckPresent() < 0) {
-		hddConnected = 0;
-		goto end;
-	} else
-		hddConnected = 1;
-
-	if (hddCheckFormatted() < 0) {
-		hddFormated = 0;
-		goto end;
-	} else
-		hddFormated = 1;
-
-	hddSize = (u32)fileXioDevctl("hdd0:", HDIOC_TOTALSECTOR, NULL, 0, NULL, 0) / SECTORS_PER_MB;
-
-	if ((hddFd = fileXioDopen("hdd0:")) < 0)
+	if (hddCheckPresent() < 0)
 		return;
+	hddConnected = 1;
+	if (hddCheckFormatted() < 0)
+		return;
+	hddFormated = 1;
 
-	while (fileXioDread(hddFd, &infoDirEnt) > 0) {  //Starts main while loop
-		u64 found_size = infoDirEnt.stat.size / SECTORS_PER_MB;
+	// The RPC carries an unsigned sector count in a signed return value.
+	sectors = fileXioDevctl("hdd0:", HDIOC_TOTALSECTOR, NULL, 0, NULL, 0);
+	if (sectors > 0 || sectors < -4095)
+		hddSize = (u32)sectors / SECTORS_PER_MB;
 
-		//DebugDispStat(&infoDirEnt);
+	fd = reserveHddSlot();
+	if (fd >= 0)
+		fd = fileXioDopen("hdd0:");
+	if (fd < 0) {
+		hddRealStatus = fd;
+		return;
+	}
 
-		if (infoDirEnt.stat.mode == APA_TYPE_FREE)
+	// The APA directory includes every segment, even for mounted PFS
+	// volumes. Opening the raw partition again can fail while it is in use.
+	while ((ret = fileXioDread(fd, &entry)) > 0) {
+		u32 size = entry.stat.size / SECTORS_PER_MB;
+		PARTYINFO *part;
+
+		if (entry.stat.mode == APA_TYPE_FREE)
 			continue;
-		hddUsed += found_size;
-		for (i = 0; i < numParty; i++)  //Check with previous partitions
-			if (!strcmp(infoDirEnt.name, PartyInfo[i].Name))
+		hddUsed += size;
+		for (i = 0; i < numParty; i++)
+			if (!strcmp(entry.name, PartyInfo[i].Name))
 				break;
-		if (i < numParty) {                      //found another reference to an old name
-			PartyInfo[i].RawSize += found_size;  //Add new segment to old size
-		} else {                                 //Starts clause for finding brand new name for PartyInfo[numParty]
-			if (numParty >= MAX_PARTITIONS) {
-				tooManyPartitions = 1;
-				break;
+		if (i == MAX_PARTITIONS) {
+			overflow = 1;
+			continue;
+		}
+
+		part = &PartyInfo[i];
+		part->RawSize += size;
+		if (i == numParty) {
+			snprintf(part->Name, sizeof(part->Name), "%.*s", MAX_PART_NAME, entry.name);
+			part->Count = numParty++;
+			part->Treatment = TREAT_NOACCESS;
+			if ((numParty & 31) == 0) {
+				snprintf(msg, sizeof(msg), "%s %d", LNG(Found), numParty);
+				drawMsg(msg);
 			}
-
-			sprintf(dbgtmp, "%s \"%s\"", LNG(Found), infoDirEnt.name);
-			drawMsg(dbgtmp);
-
-			memset(&PartyInfo[numParty], 0, sizeof(PARTYINFO));
-			snprintf(PartyInfo[numParty].Name, sizeof(PartyInfo[numParty].Name), "%.31s", infoDirEnt.name);
-			PartyInfo[numParty].RawSize = found_size;  //Store found segment size
-			PartyInfo[numParty].Count = numParty;
-
-			if (infoDirEnt.stat.mode == APA_TYPE_MBR)  //New test of partition type by 'mode'
-				Treat = TREAT_SYSTEM;
-			else if (infoDirEnt.stat.mode == 0x1337)
-				Treat = TREAT_HDL_RAW;
-			else if (infoDirEnt.stat.mode == APA_TYPE_PFS)
-				Treat = TREAT_PFS;
-			else
-				Treat = TREAT_NOACCESS;
-			PartyInfo[numParty].Treatment = Treat;
-
-			if (Treat == TREAT_PFS) {  //Starts clause for TREAT_PFS
-				sprintf(tmp, "hdd0:%s", PartyInfo[numParty].Name);
-				partitionFd = fileXioOpen(tmp, FIO_O_RDONLY, 0);
-				if (partitionFd >= 0) {
-					for (i = 0, size = 0; i < infoDirEnt.stat.private_0 + 1; i++) {
-						rv = fileXioIoctl2(partitionFd, HIOCGETSIZE, &i, 4, NULL, 0);
-						size += (u32)rv / SECTORS_PER_MB;
-					}
-					PartyInfo[numParty].TotalSize = size;
-					//			PartyInfo[numParty].RawSize = size;
-					fileXioClose(partitionFd);
-
-
-					//			mountParty(tmp);
-					//			pfs_str[3] = '0'+latestMount;
-					fileXioUmount("pfs0:");
-					if (fileXioMount("pfs0:", tmp, FIO_MT_RDONLY) < 0)
-						PartyInfo[numParty].Treatment = TREAT_NOACCESS;  //non-pfs partition
-					else {
-						zoneFree = (u32)fileXioDevctl("pfs0:", PDIOC_ZONEFREE, NULL, 0, NULL, 0);
-						zoneSize = (u32)fileXioDevctl("pfs0:", PDIOC_ZONESZ, NULL, 0, NULL, 0);
-
-						PartyInfo[numParty].FreeSize = (u64)zoneFree * zoneSize / MB;
-						PartyInfo[numParty].UsedSize = PartyInfo[numParty].TotalSize - PartyInfo[numParty].FreeSize;
-					}
-				} else {  //Ends clause for partitionFd >= 0
-					PartyInfo[numParty].Treatment = TREAT_NOACCESS;
-					PartyInfo[numParty].FreeSize = 0;
-					PartyInfo[numParty].UsedSize = 0;
-				}
-			}  //Ends clause for TREAT_PFS
-
-			numParty++;
-		}  //Ends clause for finding brand new name for PartyInfo[numParty]
-	}      //ends main while loop
-	fileXioDclose(hddFd);
-	hddFreeSpace = (hddSize - hddUsed) & 0x7FFFFF80;  //free space rounded to useful area
-	hddFree = (hddFreeSpace * 100) / hddSize;         //free space percentage
-
-end:
-	drawMsg(tooManyPartitions ? LNG(HDD_Information_Read_Overflow) : LNG(HDD_Information_Read));
-
-	WaitTime = Timer();
-	while (Timer() < WaitTime + 1500)
-		;  // print operation result during 1.5 sec.
+		}
+		if (entry.stat.attr & APA_FLAG_SUB)
+			continue;
+		if (entry.stat.mode == APA_TYPE_MBR)
+			part->Treatment = TREAT_SYSTEM;
+		else if (entry.stat.mode == APA_TYPE_HDL)
+			part->Treatment = TREAT_HDL_RAW;
+		else if (entry.stat.mode == APA_TYPE_PFS)
+			part->Treatment = TREAT_PFS;
+	}
+	fileXioDclose(fd);
+	if (ret < 0) {
+		hddRealStatus = ret;
+		overflow = 1;
+	}
+	updateHddFreeSpace();
+	if (overflow) {
+		drawMsg(LNG(HDD_Information_Read_Overflow));
+		WaitTime = Timer();
+		while (Timer() < WaitTime + 1500)
+			;
+	}
 }
 //------------------------------
 //endfunc GetHddInfo
@@ -564,9 +708,7 @@ int MenuParty(PARTYINFO Info)
 	menu_len = strlen(LNG(View_SYSTEM_CNF)) > menu_len ? strlen(LNG(View_SYSTEM_CNF)) : menu_len;
 	menu_len = strlen(LNG(Format)) > menu_len ? strlen(LNG(Format)) : menu_len;
 
-	unmountAll();     //unmount all uLE-used mountpoints
-	unmountParty(0);  //unconditionally unmount primary mountpoint
-	unmountParty(1);  //unconditionally unmount secondary mountpoint
+	releaseUsageMounts();
 
 	memset(enable, TRUE, NUM_MENU);
 	if (console_is_PSX) {
@@ -710,6 +852,10 @@ int MenuParty(PARTYINFO Info)
 		post_event = event;
 		event = 0;
 	}  //ends while
+	// Only release VMCs for a partition operation, never just for browsing.
+	unmountAll();
+	unmountParty(0);
+	unmountParty(1);
 	return menu_items[sel];
 }
 //------------------------------
@@ -972,7 +1118,7 @@ static int CreatePartyExact(const char *party, int size, int skip_instead_of_can
 	if (party == NULL || party[0] == '\0')
 		return -EINVAL;
 
-	snprintf(party_name, sizeof(party_name), "%s", party);
+	snprintf(party_name, sizeof(party_name), "%.*s", MAX_PART_NAME, party);
 	party_name[sizeof(party_name) - 1] = '\0';
 
 	if (!ConfirmProtectedPartitionCreate(party_name, skip_instead_of_cancel))
@@ -1011,9 +1157,8 @@ int RemoveParty(PARTYINFO Info)
 	ret = fileXioRemove(tmpName);
 
 	if (ret == 0) {
-		hddUsed -= Info.TotalSize;
-		hddFreeSpace = (hddSize - hddUsed) & 0x7FFFFF80;  //free space rounded to useful area
-		hddFree = (hddFreeSpace * 100) / hddSize;         //free space percentage
+		hddUsed -= Info.RawSize;
+		updateHddFreeSpace();
 		numParty--;
 		if (Info.Count == numParty) {
 			memset(&PartyInfo[numParty], 0, sizeof(PARTYINFO));
@@ -1170,11 +1315,9 @@ int ExpandParty(PARTYINFO Info, int size)
 
 	if (ret > 0) {
 		hddUsed += size;
-		hddFreeSpace = (hddSize - hddUsed) & 0x7FFFFF80;  //free space rounded to useful area
-		hddFree = (hddFreeSpace * 100) / hddSize;         //free space percentage
-
-		PartyInfo[Info.Count].TotalSize += size;
-		PartyInfo[Info.Count].FreeSize += size;
+		updateHddFreeSpace();
+		PartyInfo[Info.Count].RawSize += size;
+		PartyInfo[Info.Count].Usage = 0;
 		drawMsg(LNG(Partition_Expanded));
 	} else {
 		drawMsg(LNG(Failed_Expanding_Current_Partition));
@@ -1265,7 +1408,7 @@ static int HeaderCreateMissingDialog(const char *partition_name)
 	int i, y, len, ret, labels_width;
 	int event, post_event = 0;
 
-	snprintf(msg, sizeof(msg), "Create missing partition?\nhdd0:%s", partition_name);
+	snprintf(msg, sizeof(msg), "Create missing partition?\nhdd0:%.*s", MAX_PART_NAME, partition_name);
 	msg[sizeof(msg) - 1] = '\0';
 
 	labels[0] = LNG(OK);
@@ -1444,6 +1587,7 @@ static void InjectMatchingHeadersFromSource(const char *source_device, int creat
 		partition_index = FindInjectablePartitionIndexByName(hdd_header_source_partitions[i].name);
 		if (partition_index >= 0) {
 			InjectHeaderIntoPartition(PartyInfo[partition_index].Name, source_device, &stats);
+			PartyInfo[partition_index].Usage = 0;
 			continue;
 		}
 
@@ -1509,15 +1653,18 @@ void hddManager(void)
 	int top = 0, rows;
 	int event, post_event = 0;
 	int browser_sel = 0, browser_nfiles = 0;
+	u64 lastMove;
 	int Treat;
 
 	rows = (Menu_end_y - Menu_start_y) / FONT_HEIGHT;
 
 	loadHddModules();
 	GetHddInfo();
+	lastMove = Timer();
 
 	event = 1;  //event = initial entry
 	while (1) {
+		int previous = browser_sel;
 
 		//Pad response section
 		waitPadReady(0, 0);
@@ -1535,15 +1682,13 @@ void hddManager(void)
 			else if (new_pad & PAD_RIGHT)
 				browser_sel += rows / 2;
 			else if ((new_pad & PAD_SELECT) || (new_pad & PAD_TRIANGLE)) {
-				//Prepare for exit from HddManager
-				unmountAll();     //unmount all uLE-used mountpoints
-				unmountParty(0);  //unconditionally unmount primary mountpoint
-				unmountParty(1);  //unconditionally unmount secondary mountpoint
+				releaseUsageMounts();
 				return;
 			} else if (new_pad & PAD_L1) {
 				ShowHddStatusInfo();
 			} else if (new_pad & PAD_SQUARE) {
 				if (PartyInfo[browser_sel].Treatment == TREAT_HDL_RAW) {
+					waitForHddUsageProbe();
 					loadHdlInfoModule();
 					ret = HdlGetGameInfo(PartyInfo[browser_sel].Name, &PartyInfo[browser_sel].Game);
 					if (ret == 0)
@@ -1623,6 +1768,7 @@ void hddManager(void)
 							pfs_copy_error = 0;
 							ret = InjectHddPartitionHeaderFromSource(PartyInfo[browser_sel].Name, source_device, source_dir, sizeof(source_dir),
 							                                         &pfs_files_copied, &pfs_copy_error);
+							PartyInfo[browser_sel].Usage = 0;
 							if (ret >= 0) {
 								if (pfs_copy_error < 0)
 									snprintf(tmp, sizeof(tmp), "Header injected; PFS copy failed: %d", pfs_copy_error);
@@ -1662,7 +1808,7 @@ void hddManager(void)
 				} else if (ret == EXPAND) {
 					drawMsg(LNG(Select_New_Partition_Size_In_MB));
 					drawMsg(LNG(Select_New_Partition_Size_In_MB));
-					partySize = PartyInfo[browser_sel].TotalSize;
+					partySize = PartyInfo[browser_sel].RawSize;
 					if ((ret = sizeSelector(partySize)) > 0) {
 						if (ynDialog(LNG(Expand_Current_Partition)) == 1) {
 							ret -= partySize;
@@ -1679,18 +1825,18 @@ void hddManager(void)
 			}  //Ends clause for R1 menu
 		}      //ends pad response section
 
+		browser_nfiles = numParty;
+		if (browser_sel >= browser_nfiles)
+			browser_sel = browser_nfiles - 1;
+		if (browser_sel < 0)
+			browser_sel = 0;
+		if (browser_sel != previous)
+			lastMove = Timer();
+		if (pollHddUsage(browser_sel, lastMove))
+			event |= 1;
+
 		if (event || post_event) {  //NB: We need to update two frame buffers per event
-
-			//Display section
 			clrScr(setting->color[COLOR_BACKGR]);
-
-			browser_nfiles = numParty;
-			//printf("Number Of Partition: %d\n", numParty);
-
-			if (browser_sel >= browser_nfiles)
-				browser_sel = browser_nfiles - 1;
-			if (browser_sel < 0)
-				browser_sel = 0;
 			top = getCenteredListTop(browser_sel, browser_nfiles, rows);
 
 			y = Menu_start_y;
@@ -1790,7 +1936,7 @@ void hddManager(void)
 				             SCREEN_MARGIN, y - 6,
 				             SCREEN_WIDTH / 2 - 20, y - 4);
 
-				Treat = PartyInfo[browser_sel].Treatment;
+				Treat = numParty ? PartyInfo[browser_sel].Treatment : TREAT_NOACCESS;
 				if (Treat == TREAT_SYSTEM) {
 					sprintf(c, "%s: %d %s", LNG(Raw_SIZE), (int)PartyInfo[browser_sel].RawSize, LNG(MB));
 					x = ((((SCREEN_WIDTH / 2 - 25) - Menu_start_x) / 2) + Menu_start_x) - (strlen(c) * FONT_WIDTH) / 2;
@@ -1855,21 +2001,29 @@ void hddManager(void)
 					pfsFree = -1;  //Disable lower pie chart display
 					//---------- End of clause for HDL game partitions ----------
 				} else {  //ends clause for HDL, starts clause for normal partitions
-					//---------- Start of clause for PFS partitions ----------
+					PARTYINFO *part = &PartyInfo[browser_sel];
 
-					sprintf(c, "%s: %d %s", LNG(PFS_SIZE), (int)PartyInfo[browser_sel].TotalSize, LNG(MB));
+					sprintf(c, "%s: %u %s", LNG(PFS_SIZE), (u32)part->RawSize, LNG(MB));
 					x = ((((SCREEN_WIDTH / 2 - 25) - Menu_start_x) / 2) + Menu_start_x) - (strlen(c) * FONT_WIDTH) / 2;
-					printXY(c, x, y, setting->color[COLOR_TEXT], TRUE, ((SCREEN_WIDTH / 2 - 20) - SCREEN_MARGIN - 2 * FONT_WIDTH));
+					printXY(c, x, y, setting->color[COLOR_TEXT], TRUE, SCREEN_WIDTH / 2 - 20);
 					y += FONT_HEIGHT;
-					sprintf(c, "%s: %d %s", LNG(PFS_USED), (int)PartyInfo[browser_sel].UsedSize, LNG(MB));
-					printXY(c, x, y, setting->color[COLOR_TEXT], TRUE, ((SCREEN_WIDTH / 2 - 20) - SCREEN_MARGIN - 2 * FONT_WIDTH));
-					y += FONT_HEIGHT;
-					sprintf(c, "%s: %d %s", LNG(PFS_FREE), (int)PartyInfo[browser_sel].FreeSize, LNG(MB));
-					printXY(c, x, y, setting->color[COLOR_TEXT], TRUE, ((SCREEN_WIDTH / 2 - 20) - SCREEN_MARGIN - 2 * FONT_WIDTH));
-
-					pfsFree = (PartyInfo[browser_sel].FreeSize * 100) / PartyInfo[browser_sel].TotalSize;
-
-					//---------- End of clause for normal partitions (not HDL games) ----------
+					if (part->Usage == 1) {
+						sprintf(c, "%s: %u %s", LNG(PFS_USED), (u32)(part->RawSize - part->FreeSize), LNG(MB));
+						printXY(c, x, y, setting->color[COLOR_TEXT], TRUE, SCREEN_WIDTH / 2 - 20);
+						y += FONT_HEIGHT;
+						sprintf(c, "%s: %u %s", LNG(PFS_FREE), (u32)part->FreeSize, LNG(MB));
+						pfsFree = (part->FreeSize * 100) / part->RawSize;
+					} else {
+						if (part->Usage < 0 && !part->RetryAt)
+							snprintf(c, sizeof(c), "%s (%d)", LNG(Info_not_loaded), part->Usage);
+						else
+							snprintf(c, sizeof(c), "%s", LNG(Reading_HDD_Information));
+						x = Menu_start_x + (SCREEN_WIDTH / 2 - 25 - Menu_start_x - (int)strlen(c) * FONT_WIDTH) / 2;
+						if (x < Menu_start_x)
+							x = Menu_start_x;
+						pfsFree = -1;
+					}
+					printXY(c, x, y, setting->color[COLOR_TEXT], TRUE, SCREEN_WIDTH / 2 - 20 - x);
 				}  //ends clause for normal partitions
 
 				if (pfsFree >= 0) {  //Will be negative when skipping this graph

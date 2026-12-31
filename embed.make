@@ -644,6 +644,26 @@ $(LOCAL_DEV9_POWEROFF_IRX): $(DEV9_POWEROFF_DEPS)
 $(EE_ASM_DIR)dev9_poweroff_irx.s: $(LOCAL_DEV9_POWEROFF_IRX) | $(EE_ASM_DIR)
 	$(BIN2S) $< $@ dev9_poweroff_irx
 
+ifneq ($(filter 1,$(ETH) $(UDPFS)),)
+# FTP uses a matching NetMan stack from one SDK. The optional HOST/NetFS
+# build still uses its direct PS2IP/SMAP pair outside the FTP session.
+$(EE_ASM_DIR)netman_irx.s: $(PS2SDK)/iop/irx/netman.irx | $(EE_ASM_DIR)
+	$(BIN2S) $< $@ netman_irx
+
+$(EE_ASM_DIR)smap_netman_irx.s: $(PS2SDK)/iop/irx/smap.irx | $(EE_ASM_DIR)
+	$(BIN2S) $< $@ smap_netman_irx
+
+$(EE_ASM_DIR)ps2ip_nm_irx.s: $(PS2SDK)/iop/irx/ps2ip-nm.irx | $(EE_ASM_DIR)
+	$(BIN2S) $< $@ ps2ip_nm_irx
+
+$(EE_ASM_DIR)ps2ftpd_irx.s: iop/ps2ftpd.irx | $(EE_ASM_DIR)
+	$(BIN2S) $< $@ ps2ftpd_irx
+
+# Built from the pinned R3LaunchELF sources by scripts/rebuild-ftp-drivers.sh.
+$(EE_ASM_DIR)ftp_%_irx.s: iop/__precompiled/ftp_%.irx | $(EE_ASM_DIR)
+	$(BIN2S) $< $@ ftp_$*_irx
+endif
+
 ifeq ($(ETH),1)
 $(EE_ASM_DIR)ps2ip_irx.s: $(PS2SDK)/iop/irx/ps2ip.irx | $(EE_ASM_DIR)
 	$(BIN2S) $< $@ ps2ip_irx
@@ -671,9 +691,6 @@ endif
 
 $(EE_ASM_DIR)ps2smap_irx.s: $(PS2SMAP_SOURCE) | $(EE_ASM_DIR)
 	$(BIN2S) $< $@ ps2smap_irx
-
-$(EE_ASM_DIR)ps2ftpd_irx.s: iop/ps2ftpd.irx | $(EE_ASM_DIR)
-	$(BIN2S) $< $@ ps2ftpd_irx
 
 $(EE_ASM_DIR)ps2netfs_irx.s: $(PS2SDK)/iop/irx/ps2netfs.irx | $(EE_ASM_DIR)
 	$(BIN2S) $< $@ ps2netfs_irx
@@ -747,7 +764,7 @@ $(EE_ASM_DIR)udpfs_ioman_irx.s: $(UDPFS_IOMAN_SOURCE) | $(EE_ASM_DIR)
 	$(BIN2S) $< $@ udpfs_ioman_irx
 endif
 
-iop/ps2ftpd.irx: iop/oldlibs/ps2ftpd
+iop/ps2ftpd.irx: iop/oldlibs/ps2ftpd $(wildcard iop/oldlibs/ps2ftpd/src/*.[ch] iop/oldlibs/ps2ftpd/src/*.lst) iop/oldlibs/ps2ftpd/Makefile include/ftp_protocol.h
 	$(MAKE) -C $<
 
 LOCAL_PS2HDD_OSD_IRX := iop/ps2hdd_osd/ps2hdd-osd.irx
@@ -772,6 +789,12 @@ $(EE_ASM_DIR)dvrdrv_irx.s: $(DVRDRV_SOURCE) | $(EE_ASM_DIR)
 
 $(EE_ASM_DIR)dvrfile_irx.s: $(DVRFILE_SOURCE) | $(EE_ASM_DIR)
 	$(BIN2S) $< $@ dvrfile_irx
+
+$(EE_ASM_DIR)dvrmisc_irx.s: $(PS2SDK)/iop/irx/dvrmisc.irx | $(EE_ASM_DIR)
+	$(BIN2S) $< $@ dvrmisc_irx
+
+$(EE_ASM_DIR)rmmanx_irx.s: $(PS2SDK)/iop/irx/rmmanx.irx | $(EE_ASM_DIR)
+	$(BIN2S) $< $@ rmmanx_irx
 endif
 
 iop/hdl_info.irx: iop/hdl_info
@@ -810,8 +833,8 @@ $(EE_ASM_DIR)ds34bt.s: iop/ds34bt.irx | $(EE_ASM_DIR)
 $(EE_ASM_DIR)padman.s: $(PADMAN_SOURCE) | $(EE_ASM_DIR)
 	$(BIN2S) $< $@ padman_irx
 
-loader/loader.elf: loader
-	$(MAKE) -C $<
+loader/loader.elf: loader/loader.c loader/disc_exec.S loader/linkfile loader/Makefile loader/Rules.make
+	$(MAKE) -C loader
 
 $(EE_ASM_DIR)loader_elf.s: loader/loader.elf | $(EE_ASM_DIR)
 	$(BIN2S) $< $@ loader_elf

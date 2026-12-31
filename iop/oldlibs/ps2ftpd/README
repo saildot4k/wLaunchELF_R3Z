@@ -3,7 +3,11 @@
  Copyright (c) 2004 Jesper Svennevid
 -----------------------------------------------------------------------------
 
-Piracy ruins the industry. Don't be a moron, buy your games.
+wLE-R3Z uses the exclusive server from saildot4k/R3LaunchELF, revision
+b0e683efd9f6a18708b2c9152dd4e251125f8c1e. Local changes include dual
+HDD/ATA units, partition write checks and matching data connections to the
+control peer. See the project's main README for supported paths and usage.
+The original standalone documentation follows.
 
 License:
 --------

@@ -48,6 +48,8 @@ enum BOOT_DEVICE performEarlyBootInitialization(const char *arg0, char *boot_pat
 	if (wleExists("rom0:PSXVER")) {
 		console_is_PSX = 1;
 		DPRINTF("# Console is PSX-DESR\n");
+		// Enable the front-panel button even when booting from MC or USB.
+		setupPowerOff();
 	}
 	boot = prepareBootDeviceAndPath(arg0, boot_path, boot_path_len);
 	bringUpBootDeviceStack(boot);

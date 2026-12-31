@@ -71,7 +71,6 @@ int nclipFiles, nmarks;
 unsigned int clipIopResetGeneration;
 #ifdef DVRP
 static int ndvrpparties;
-char mountedDVRPParty[MOUNT_LIMIT][MAX_NAME];
 int latestDVRPMount = -1;
 #endif
 
@@ -664,6 +663,14 @@ int genFixPath(const char *inp_path, char *gen_path)
 
 	if (!strncmp(uLE_path, "mc1:", 4)) {
 		ensureMemoryCardPortAccessible(1);
+	} else if (!strncmp(uLE_path, "xfrom:", 6) || !strncmp(uLE_path, "xfrom0:", 7)) {
+#ifdef XFROM
+		if (!loadFlashModules())
+			return -1;
+		normalizeXfromPath(gen_path, MAX_PATH);
+#else
+		return -1;
+#endif
 	} else if (!strncmp(uLE_path, "cdfs", 4)) {  //if using CD or DVD disc path
 		LCDVD_FLUSHCACHE();
 		LCDVD_DISKREADY(0);
@@ -755,37 +762,25 @@ int genFixPath(const char *inp_path, char *gen_path)
 		//Mount the partition.
 		if ((part_ix = mountParty(party)) >= 0)
 			gen_path[3] = part_ix + '0';
+	} else if (!strncmp(uLE_path, "dvr_hdd", 7) || !strncmp(uLE_path, "dvr_pfs", 7)) {
 #ifdef DVRP
-	} else if (!strncmp(uLE_path, "dvr_hdd0:/", 10)) {  //If using DVRP HDD path
-		if (!console_is_PSX) {
-			part_ix = -1;
-			genLimObjName(gen_path, 0);
-			return part_ix;
+		if (!loadDVRPHddModules())
+			return -1;
+		if (!strncmp(uLE_path, "dvr_hdd0:/", 10)) {
+			// DVRFILE exposes fixed PFS units. A device root or unknown
+			// partition must never fall through to the first volume.
+			if (getHddDVRPParty(uLE_path, NULL, party, NULL) < 0)
+				return -1;
+			part_ix = mountDVRPParty(party);
+			if (part_ix < 0)
+				return -1;
+			p = strchr(uLE_path + 10, '/');
+			snprintf(gen_path, MAX_PATH, "dvr_pfs%d:%s", part_ix, p ? p : "/");
+		} else if (strncmp(uLE_path, "dvr_pfs0:", 9) && strncmp(uLE_path, "dvr_pfs1:", 9)) {
+			return -1;
 		}
-		//Get path on DVR HDD unit, LaunchELF's format (e.g. dvr_hdd0:/partition/path/to/file)
-		strcpy(loc_path, uLE_path + 10);
-		if ((p = strchr(loc_path, '/')) != NULL) {
-			//Extract path to file within partition. Make a new path, relative to the filesystem root.
-			//dvr_hdd0:/partition/path/to/file becomes dvr_pfs0:/path/to/file.
-			sprintf(gen_path, "dvr_pfs0:%s", p);
-			*p = 0;  //null-terminate the block device path (dvr_hdd0:/partition).
-		} else {
-			//Otherwise, default to /
-			strcpy(gen_path, "dvr_pfs0:/");
-		}
-		//Generate standard path to the block device (i.e. dvr_hdd0:/partition results in hdd0:partition)
-		sprintf(party, "dvr_hdd0:%s", loc_path);
-		//If partition is __xdata, use dvr_pfs1:
-		gen_path[7] = (getDVRPPartyMountIndex(party) == 1) ? '1' : '0';
-		if (ndvrpparties == 0) {
-			//No partitions recognized? Load modules & populate partition list.
-			loadDVRPHddModules();
-			setDVRPPartyList();
-		}
-		//Mount the partition.
-		if ((part_ix = mountDVRPParty(party)) >= 0)
-			gen_path[7] = part_ix + '0';
-		//end of clause for using an HDD path
+#else
+		return -1;
 #endif
 	}
 	genLimObjName(gen_path, 0);
@@ -1146,26 +1141,44 @@ static int rootMemoryCardExists(int port)
 	return root_mc_present[port];
 }
 
+static int finishRootMcPoll(int mode)
+{
+	int result, changed;
+	int sync = mcSync(mode, NULL, &result);
+
+	if (sync == 0)
+		return FALSE;
+
+	root_mc_poll_active = 0;
+	root_mc_next_poll_time = Timer() + ROOT_MC_POLL_INTERVAL_MS;
+	if (sync < 0)
+		return FALSE;
+
+	changed = (root_mc_present[root_mc_poll_port] != memoryCardResultIndicatesPresent(result));
+	root_mc_present[root_mc_poll_port] = memoryCardResultIndicatesPresent(result);
+	root_mc_poll_port = (root_mc_poll_port + 1) & 1;
+	return changed;
+}
+
+void filerRootMcPollIdle(void)
+{
+	// Finish any pending MCSERV request before FTP resets the IOP.
+	if (root_mc_poll_active)
+		finishRootMcPoll(0);
+}
+
 int pollRootMemoryCardDevices(void)
 {
-	int result, sync, changed, start_ret;
+	int start_ret;
 
-	if (root_mc_poll_active) {
-		sync = mcSync(1, NULL, &result);
-		if (sync == 0)
-			return FALSE;
+	if (root_mc_poll_active)
+		return finishRootMcPoll(1);
 
-		root_mc_poll_active = 0;
-		root_mc_next_poll_time = Timer() + ROOT_MC_POLL_INTERVAL_MS;
-		if (sync < 0)
-			return FALSE;
-
-		changed = (root_mc_present[root_mc_poll_port] != memoryCardResultIndicatesPresent(result));
-		root_mc_present[root_mc_poll_port] = memoryCardResultIndicatesPresent(result);
-		root_mc_poll_port = (root_mc_poll_port + 1) & 1;
-		return changed;
-	}
-
+#ifdef FTP_SERVER
+	// FTP accesses MCMAN directly. MCSERV must not poll the same cards.
+	if (ftpSessionActive())
+		return FALSE;
+#endif
 	if (Timer() < root_mc_next_poll_time)
 		return FALSE;
 
@@ -1845,6 +1858,10 @@ int setFileList(const char *path, const char *ext, FILEINFO *files, int cnfmode)
 		files[nfiles++].stats.AttrFile = sceMcFileAttrFile;
 		strcpy(files[nfiles].name, LNG(HddManager));
 		files[nfiles++].stats.AttrFile = sceMcFileAttrFile;
+#ifdef FTP_SERVER
+		strcpy(files[nfiles].name, FTP_SERVER_NAME);
+		files[nfiles++].stats.AttrFile = sceMcFileAttrFile;
+#endif
 		strcpy(files[nfiles].name, LNG(Exploit_Installer));
 		files[nfiles++].stats.AttrFile = sceMcFileAttrFile;
 		strcpy(files[nfiles].name, LNG(TextEditor));

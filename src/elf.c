@@ -767,7 +767,8 @@ int PrepareMbrLaunchPayload(const char *path, char *mem_arg, size_t mem_arg_size
 void RunLoaderElfWithArg0(char *filename, char *party, const char *selected_path,
                           const char *arg0_path, int exec_kind, int reboot_iop_elf_load)
 {
-	char *argv[ELFLOAD_MAX_ARGC], bootpath[256];
+	char *argv[ELFLOAD_MAX_ARGC];
+	const char *pfs_path = NULL;
 	static char exec_arg0[MAX_PATH];
 	static char explicit_arg0[MAX_PATH];
 	static char loader_arg[12];
@@ -807,18 +808,8 @@ void RunLoaderElfWithArg0(char *filename, char *party, const char *selected_path
 				return;  //If it still fails, we have to give up...
 		}
 
-		//If a path to a file on PFS is specified, change it to the standard format.
-		//hddN:partition:pfs:path/to/file
-		if (strncmp(filename, "pfs0:", 5) == 0) {
-			sprintf(bootpath, "%s:pfs:%s", party, &filename[5]);
-		} else {
-			sprintf(bootpath, "%s:%s", party, filename);
-		}
-
-		if (isExplicitHddHandoffPath(handoff_path))
-			argv[1] = (char *)handoff_path;
-		else
-			argv[1] = bootpath;
+		if (!isExplicitHddHandoffPath(handoff_path))
+			pfs_path = filename + 5;
 #ifdef DVRP
 	} else if (dvr_pfs_ix >= 0 && !strncmp(filename, dvr_pfs_name, 9)) {
 		if (0 > fileXioMount(dvr_pfs_name, party, FIO_MT_RDONLY)) {
@@ -828,21 +819,20 @@ void RunLoaderElfWithArg0(char *filename, char *party, const char *selected_path
 				return;  //If it still fails, we have to give up...
 		}
 
-		//If a path to a file on PFS is specified, change it to the standard format.
-		//dvr_hdd0:partition:pfs:path/to/file
-		if (strncmp(filename, dvr_pfs_name, 9) == 0) {
-			sprintf(bootpath, "%s:pfs:%s", party, &filename[9]);
-		} else {
-			sprintf(bootpath, "%s:%s", party, filename);
-		}
-		if ((handoff_path != NULL) && !strncmp(handoff_path, "dvr_hdd0:/", 10))
-			argv[1] = (char *)handoff_path;
-		else
-			argv[1] = bootpath;
+		if (arg0_path == NULL || strncmp(arg0_path, "dvr_hdd0:/", 10))
+			pfs_path = filename + 9;
 #endif
-	} else {
-		argv[1] = (char *)((handoff_path != NULL) ? handoff_path : filename);
 	}
+
+	// Keep the mounted path as the load target. The app receives
+	// device:partition:pfs:/path even when selected in the browser.
+	if (pfs_path != NULL) {
+		int len = snprintf(exec_arg0, sizeof(exec_arg0), "%s:pfs:%s", party, pfs_path);
+		if (len < 0 || (size_t)len >= sizeof(exec_arg0))
+			return;
+		handoff_path = exec_arg0;
+	}
+	argv[1] = (char *)((handoff_path != NULL) ? handoff_path : filename);
 
 	(void)exec_kind;
 	argc = ELFLOAD_BASE_ARGC - 1;

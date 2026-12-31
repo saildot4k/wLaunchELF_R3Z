@@ -119,7 +119,8 @@ else
 endif
 
 ifeq ($(DVRP),1)
-    EE_OBJS += ps2atad_irx.o dvrdrv_irx.o dvrfile_irx.o
+    EE_OBJS += ps2atad_irx.o dvrdrv_irx.o dvrfile_irx.o dvrmisc_irx.o rmmanx_irx.o psx_remote.o
+    EE_LIBS += -lrm
     EE_CFLAGS += -DDVRP
     HAS_DVRP = -DVRP
 endif
@@ -169,8 +170,19 @@ ifeq ($(IOP_RESET),0)
     HAS_IOP_RESET = -NO_IOP_RESET
 endif
 
+ifneq ($(filter 1,$(ETH) $(UDPFS)),)
+    EE_OBJS += ftp_server.o netman_irx.o smap_netman_irx.o ps2ip_nm_irx.o ps2ftpd_irx.o
+    EE_CFLAGS += -DFTP_SERVER
+    ifneq ($(IOP_RESET),0)
+        EE_OBJS += ftp_usbd_irx.o ftp_mcman_irx.o ftp_ps2hdd_irx.o
+        ifeq ($(EXFAT),1)
+            EE_OBJS += ftp_ata_bd_irx.o
+        endif
+    endif
+endif
+
 ifeq ($(ETH),1)
-    EE_OBJS += ps2smap_irx.o ps2ftpd_irx.o ps2host_irx.o ps2netfs_irx.o ps2ip_irx.o
+    EE_OBJS += ps2smap_irx.o ps2ip_irx.o ps2host_irx.o ps2netfs_irx.o
     EE_CFLAGS += -DETH
 ifeq ($(UDPFS),1)
     HAS_ETH = -ETH

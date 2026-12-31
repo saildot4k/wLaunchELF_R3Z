@@ -4,7 +4,6 @@
 #include "filer_shared.h"
 
 #ifdef DVRP
-extern char mountedDVRPParty[MOUNT_LIMIT][MAX_NAME];
 extern int latestDVRPMount;
 #endif
 
