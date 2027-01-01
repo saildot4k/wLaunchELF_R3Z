@@ -192,7 +192,7 @@ static u8 have_rmmanx = 0;
 //Use this to determine whether code that loads a device's driver(s) can print onto the screen.
 static u8 is_early_init = 1;
 static u8 powerRpcReady;
-static u8 psxPowerHandler;
+static u8 cdPowerHandler;
 static volatile u32 powerRequested;
 #define CD_POWER_COMMAND (SIF_CMD_ID_SYSTEM | 0x12)
 
@@ -1006,8 +1006,9 @@ void ensureCoreIoStackReady(void)
 			}
 		}
 		have_filexio_ready = 1;
-		// Restore the DESR button once per IOP reset, after CDVD and fileXio.
-		if (console_is_PSX)
+		// The first boot arms the button after PSX detection in main_boot.c.
+		// Every subsequent IOP reboot drops the service on both PS2 and DESR.
+		if (iop_reset_generation != 0)
 			setupPowerOff();
 	}
 
@@ -1888,7 +1889,7 @@ void closeAllAndPoweroff(void)
 
 	if (powerRpcReady)
 		poweroffShutdown();
-	else if (psxPowerHandler && (!sceCdPowerOff(&status) || status != 0))
+	else if (cdPowerHandler && (!sceCdPowerOff(&status) || status != 0))
 		DPRINTF(" [POWEROFF]: CDVD shutdown failed (status=%u)\n", (unsigned)status);
 }
 
@@ -1896,7 +1897,7 @@ void pollPowerOff(void)
 {
 	if (hddFormatInProgress())
 		return;
-	if ((powerRpcReady || psxPowerHandler) && (psxRemotePowerPressed() || powerRequested)) {
+	if ((powerRpcReady || cdPowerHandler) && (psxRemotePowerPressed() || powerRequested)) {
 		powerRequested = 0;
 #ifdef FTP_SERVER
 		if (ftpRequestPowerOff())
@@ -1910,9 +1911,9 @@ void stopConsoleServices(void)
 {
 	pollPowerOff();
 	psxRemoteStop();
-	if (psxPowerHandler) {
+	if (cdPowerHandler) {
 		sceSifRemoveCmdHandler(CD_POWER_COMMAND);
-		psxPowerHandler = 0;
+		cdPowerHandler = 0;
 	}
 	if (powerRpcReady) {
 		poweroffSetCallback(NULL, NULL);
@@ -1942,15 +1943,16 @@ int setupPowerOff(void)
 	if (powerRpcReady)
 		return 1;
 
-	if (console_is_PSX && !psxPowerHandler) {
-		u32 status = 0;
-
-		// loadCoreCdvdModule has already initialized CDVD. Restore front-panel
-		// operation before any DVR drivers start, even on a memory card boot.
+	if (!cdPowerHandler) {
+		// Listen for the native CDVDFSV notification before poweroff.irx
+		// chains the CDVD interrupt handler, even on a regular PS2.
 		sceSifAddCmdHandler(CD_POWER_COMMAND, onCdPowerCommand, NULL);
-		psxPowerHandler = 1;
-		if (!sceCdNoticeGameStart(0, &status) || status != 0)
-			DPRINTF(" [POWEROFF]: DESR game-mode reset failed (status=%u)\n", (unsigned)status);
+		cdPowerHandler = 1;
+		if (console_is_PSX) {
+			u32 status = 0;
+			if (!sceCdNoticeGameStart(0, &status) || status != 0)
+				DPRINTF(" [POWEROFF]: DESR game-mode reset failed (status=%u)\n", (unsigned)status);
+		}
 	}
 
 	// Reuse a resident service. poweroffInit waits forever for a missing server.
@@ -1958,10 +1960,10 @@ int setupPowerOff(void)
 		id = SifExecModuleBuffer(poweroff_irx, size_poweroff_irx, 0, NULL, &ret);
 		DPRINTF(" [POWEROFF]: ID=%d, ret=%d\n", id, ret);
 		if (id < 0 || ret != 0 || !waitForRpcServer(PWROFF_IRX, 50))
-			return psxPowerHandler;
+			return cdPowerHandler;
 	}
 	if (poweroffInit() < 0)
-		return psxPowerHandler;
+		return cdPowerHandler;
 	poweroffSetCallback(requestPowerOff, NULL);
 	powerRpcReady = 1;
 
