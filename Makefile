@@ -29,11 +29,12 @@ else
   EE_BIN_PKD = BOOT.ELF
 endif
 EE_OBJS = main.o main_actions.o main_boot.o main_modules.o main_menu.o main_title.o main_info_screens.o main_console_info.o main_gameid.o main_gameid_table.o neutrino_gameid.o main_history.o init.o main_startup.o main_fileops.o main_exploit_installer.o kelf_signer.o config.o config_screen.o config_startup.o config_network.o config_advanced.o gui.o gui_colors.o gui_neutrino.o virtual_keyboard.o elf.o draw.o draw_gs.o draw_text.o loader_elf.o filer.o filer_device.o filer_mount.o filer_fileops.o filer_actions.o filer_browser.o filer_copy.o \
-	gui_sort.o gui_texteditor.o gui_hdd0_format.o psu_functions.o \
+	gui_sort.o gui_texteditor.o gui_hdd0_format.o psu_functions.o save_formats.o save_crypto.o save_lzari.o save_manager.o save_vmc.o \
 	poweroff_irx.o iomanx_irx.o filexio_irx.o ps2dev9_irx.o dev9_poweroff_irx.o \
 	ps2hdd_irx.o ps2fs_irx.o usbd_irx.o mcman_irx.o mcserv_irx.o \
 	cdvd_irx.o xparam_irx.o vmcman_irx.o ps2kbd_irx.o \
-	hdd.o hdd_header_injector.o hdl_rpc.o hdl_info_irx.o editor.o editor_menu.o editor_input.o editor_rules.o editor_file.o timer.o icon.o lang.o popstarter.o popstarter_path.o popstarter_vcd.o popstarter_gameid.o popstarter_elf.o ember.o \
+	hdd.o libhdd.o hdd_filesystem.o hdd_format_menu.o hdd_format.o hdd_format_ps2.o hdd_format_recovery.o \
+	hdd_format_upcase.o hdd_apa_boundary.o hdd_format_irx.o hdd_header_injector.o hdl_rpc.o hdl_info_irx.o editor.o editor_menu.o editor_input.o editor_rules.o editor_file.o timer.o icon.o lang.o popstarter.o popstarter_path.o popstarter_vcd.o popstarter_gameid.o popstarter_elf.o ember.o \
 	font_uLE.o makeicon.o chkesr.o allowdvdv_irx.o \
 	exploit_system_xlf_header.o exploit_xsystem_xlf_header.o exploit_dtl_system_xlf_header.o exploit_xlf_body.o \
 	exploit_osdsys_kernel.o exploit_osd110_kernel.o \
@@ -50,12 +51,15 @@ EE_MATH_LIB := -lmf
 endif
 
 # Newer PS2SDK libpatches can have backward intra-archive references.
-EE_LIBS = -Wl,--start-group -lgskit -ldmakit -lmc -lhdd -lkbd $(EE_MATH_LIB) \
-			-lcdvd -lc -lfileXio -lpatches -lpoweroff -ldebug
+EE_LIBS = -Wl,--start-group -lgskit -ldmakit -lmc -lkbd $(EE_MATH_LIB) \
+			-lcdvd -lc -lfileXio -lpatches -lpoweroff -ldebug -lz
 EE_CFLAGS := -mgpopt -G10240 -G0 -DNEWLIB_PORT_AWARE -D_EE
 
 ifneq ($(DEBUG), 0)
     EE_CFLAGS += -DULE_DEBUG_BUILD
+else
+    # PS2SDK applies EE_OPTFLAGS when compiling and linking the main ELF.
+    EE_OPTFLAGS ?= -Os -flto
 endif
 
 # Locate bin2s across old/new PS2SDK layouts and PATH.
@@ -118,8 +122,14 @@ else
     EE_OBJS += pad.o
 endif
 
+# ATAD is used for DESR repartitioning and by builds without ATA_BD.
+ifneq ($(DVRP)-$(EXFAT),0-1)
+    EE_OBJS += ps2atad_irx.o
+endif
+
 ifeq ($(DVRP),1)
-    EE_OBJS += ps2atad_irx.o dvrdrv_irx.o dvrfile_irx.o
+    EE_OBJS += hdd_format_psx.o dvrdrv_irx.o dvrfile_irx.o dvrmisc_irx.o rmmanx_irx.o psx_remote.o
+    EE_LIBS += -lrm
     EE_CFLAGS += -DDVRP
     HAS_DVRP = -DVRP
 endif
@@ -169,8 +179,19 @@ ifeq ($(IOP_RESET),0)
     HAS_IOP_RESET = -NO_IOP_RESET
 endif
 
+ifneq ($(filter 1,$(ETH) $(UDPFS)),)
+    EE_OBJS += ftp_server.o netman_irx.o smap_netman_irx.o ps2ip_nm_irx.o ps2ftpd_irx.o
+    EE_CFLAGS += -DFTP_SERVER
+    ifneq ($(IOP_RESET),0)
+        EE_OBJS += ftp_usbd_irx.o ftp_mcman_irx.o ftp_ps2hdd_irx.o
+        ifeq ($(EXFAT),1)
+            EE_OBJS += ftp_ata_bd_irx.o
+        endif
+    endif
+endif
+
 ifeq ($(ETH),1)
-    EE_OBJS += ps2smap_irx.o ps2ftpd_irx.o ps2host_irx.o ps2netfs_irx.o ps2ip_irx.o
+    EE_OBJS += ps2smap_irx.o ps2ip_irx.o ps2host_irx.o ps2netfs_irx.o
     EE_CFLAGS += -DETH
 ifeq ($(UDPFS),1)
     HAS_ETH = -ETH
@@ -349,6 +370,7 @@ clean:
 	$(MAKE) -C iop/oldlibs/libcdvd clean
 	$(MAKE) -C iop/oldlibs/ps2ftpd clean
 	$(MAKE) -C iop/ps2hdd_osd clean
+	$(MAKE) -C iop/hdd_format clean
 	$(MAKE) -C iop/dev9_poweroff clean
 	@rm -f githash.h $(EE_BIN) $(EE_BIN_PKD)
 	@rm -rf $(EE_OBJS_DIR)
@@ -374,11 +396,17 @@ info2:
 	$(info MMCE=$(MMCE), IOP_RESET=$(IOP_RESET))
 
 #special recipe for compiling and dumping obj to subfolder
-$(EE_OBJS_DIR)%.o: $(EE_SRC_DIR)%.c | $(EE_OBJS_DIR)
+$(EE_OBJS_DIR)lang.o: $(wildcard Lang/*.LNG)
+$(EE_OBJS_DIR)hdd.o: include/hdd_system_passwords.h include/hdd_format.h
+
+$(EE_OBJS_DIR)%.o: $(EE_SRC_DIR)%.c Makefile | $(EE_OBJS_DIR)
 	@echo -e "\033[1m CC  - $@\033[0m"
 	$(EE_CC) $(EE_CFLAGS) $(EE_INCS) -c $< -o $@
 
-$(EE_OBJS_DIR)libsecr.o: $(SECR_LIB_SOURCE) | $(EE_OBJS_DIR)
+$(EE_OBJS_DIR)libhdd.o: ee_libs/hdd/libhdd.c Makefile include/hdd_format.h | $(EE_OBJS_DIR)
+	$(EE_CC) $(EE_CFLAGS) $(EE_INCS) -c $< -o $@
+
+$(EE_OBJS_DIR)libsecr.o: $(SECR_LIB_SOURCE) Makefile | $(EE_OBJS_DIR)
 	@echo -e "\033[1m CC  - $@\033[0m"
 	$(EE_CC) $(EE_CFLAGS) $(EE_INCS) -c $< -o $@
 
@@ -386,7 +414,7 @@ $(EE_OBJS_DIR)%.o: $(EE_ASM_DIR)%.s | $(EE_OBJS_DIR)
 	@echo -e "\033[1m ASM - $@\033[0m"
 	$(EE_AS) $(EE_ASFLAGS) $< -o $@
 
-$(EE_OBJS_DIR)%.o: $(EE_SRC_DIR)%.cpp | $(EE_OBJS_DIR)
+$(EE_OBJS_DIR)%.o: $(EE_SRC_DIR)%.cpp Makefile | $(EE_OBJS_DIR)
 	@echo -e "\033[1m CXX - $@\033[0m"
 	$(EE_CXX) $(EE_CXXFLAGS) $(EE_INCS) -c $< -o $@
 #'\033[1m \033[0m'

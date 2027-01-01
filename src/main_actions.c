@@ -3,6 +3,7 @@
 //--------------------------------------------------------------
 #include "launchelf.h"
 #include "init.h"
+#include "gui_hdd0_format.h"
 #include "main_actions.h"
 #include "main_exploit_installer.h"
 #include "main_gameid.h"
@@ -11,10 +12,46 @@
 #include "gui_neutrino.h"
 #include "neutrino_gameid.h"
 
+static char prepared_elf_path[MAX_PATH];
+static int prepared_elf_iop_reset;
+
+static int chooseElfLaunchIopReset(int configured_reset)
+{
+	const u32 confirm = swapKeys ? PAD_CROSS : PAD_CIRCLE;
+	u64 start = Timer();
+
+	while (readPadButtonsHeld() & confirm) {
+		if (Timer() - start >= 2000)
+			return !configured_reset;
+		DelayThread(10000);
+	}
+	return configured_reset != 0;
+}
+
+void prepareElfLaunchIopReset(const char *path)
+{
+	prepared_elf_path[0] = '\0';
+	if (path == NULL)
+		return;
+	prepared_elf_iop_reset = chooseElfLaunchIopReset(setting->reboot_iop_elf_load);
+	snprintf(prepared_elf_path, sizeof(prepared_elf_path), "%s", path);
+}
+
+static int takePreparedElfLaunchIopReset(const char *path)
+{
+	int reset = -1;
+
+	if (prepared_elf_path[0] && !strcmp(prepared_elf_path, path))
+		reset = prepared_elf_iop_reset;
+	prepared_elf_path[0] = '\0';
+	return reset;
+}
+
 //CleanUpForExec releases uLE stuff preparatory to launching some other application
 //------------------------------
 void CleanUpForExec(void)
 {
+	stopConsoleServices();
 	clrScr(GS_SETREG_RGBA(0x00, 0x00, 0x00, 0));
 	drawScr();
 	clrScr(GS_SETREG_RGBA(0x00, 0x00, 0x00, 0));
@@ -38,18 +75,9 @@ void CleanUpForExec(void)
 //------------------------------
 //endfunc CleanUpForExec
 //---------------------------------------------------------------------------
-static int isHddLaunchPath(const char *path)
-{
-	return (!strncmp(path, "hdd", 3) && path[3] >= '0' && path[3] <= '9' && path[4] == ':' && path[5] == '/');
-}
-
 static int isStandardHddPfsPath(const char *path)
 {
-	return (path != NULL &&
-	        !strncmp(path, "hdd", 3) &&
-	        path[3] >= '0' && path[3] <= '9' &&
-	        path[4] == ':' &&
-	        strstr(path + 5, ":pfs:") != NULL);
+	return isHddPartyPath(path) && strstr(path + 5, ":pfs:") != NULL;
 }
 
 static int isIsoLaunchPath(const char *path)
@@ -90,7 +118,7 @@ static const char *normalizeNeutrinoArgPath(const char *path, char *buffer, size
 	if (path == NULL || path[0] == '\0' || buffer == NULL || buffer_size == 0)
 		return path;
 
-	if (isHddLaunchPath(path)) {
+	if (isHddBrowserPath(path)) {
 		partition = path + 6;
 		if (partition[0] == '\0')
 			return path;
@@ -191,52 +219,48 @@ static const char *copyNeutrinoArgPath(const char *path, char *buffer, size_t bu
 	return buffer;
 }
 
-static const char *normalizeNeutrinoMediaPath(const char *path, char *buffer, size_t buffer_size)
+static int prepareNeutrinoMediaPath(const char *path, char buffer[MAX_PATH], int *allow_dev9)
 {
 	const char *suffix;
 	const char *prefix;
-	int unit;
+	int unit, len;
 
-	if (path == NULL || path[0] == '\0' || buffer == NULL || buffer_size == 0)
-		return path;
+	*allow_dev9 = 0;
+	if (!strncmp(path, "dvr_hdd0:/", 10)) {
+#ifdef DVRP
+		/* Neutrino detects DVR from dvr_pfsN: and always shares DEV9. */
+		return genFixPath(path, buffer) >= 0;
+#else
+		return 0;
+#endif
+	}
 
-	unit = 0;
 	if (parseDeviceUnitPath(path, "usb", 3, &unit, &suffix) ||
 	    parseDeviceUnitPath(path, "mass", 4, &unit, &suffix)) {
 		prefix = "usb";
 	} else if (parseDeviceUnitPath(path, "ata", 3, &unit, &suffix)) {
 		prefix = "ata";
+		*allow_dev9 = 1;
 	} else if (parseDeviceUnitPath(path, "mx4sio", 6, &unit, &suffix)) {
 		prefix = "mx4sio";
 	} else if (parseDeviceUnitPath(path, "udpbd", 5, &unit, &suffix)) {
 		prefix = "udpbd";
+		*allow_dev9 = 1;
 	} else if (parseDeviceUnitPath(path, "udpfs", 5, &unit, &suffix)) {
 		prefix = "udpfs";
+		*allow_dev9 = 1;
 	} else if (parseDeviceUnitPath(path, "mmce", 4, &unit, &suffix)) {
 		prefix = "mmce";
 	} else {
-		return normalizeNeutrinoArgPath(path, buffer, buffer_size);
+		copyNeutrinoArgPath(path, buffer, MAX_PATH);
+		return 1;
 	}
 
 	if (*suffix == '\0')
 		suffix = "/";
 
-	snprintf(buffer, buffer_size, "%s:%s", prefix, suffix);
-	return buffer;
-}
-
-static const char *copyNeutrinoMediaPath(const char *path, char *buffer, size_t buffer_size)
-{
-	const char *normalized_path;
-
-	if (buffer == NULL || buffer_size == 0)
-		return path;
-
-	normalized_path = normalizeNeutrinoMediaPath(path, buffer, buffer_size);
-	if (normalized_path != buffer)
-		snprintf(buffer, buffer_size, "%s", (normalized_path != NULL) ? normalized_path : "");
-
-	return buffer;
+	len = snprintf(buffer, MAX_PATH, "%s:%s", prefix, suffix);
+	return len >= 0 && len < MAX_PATH;
 }
 
 static int copyPathDirectory(const char *path, char *buffer, size_t buffer_size)
@@ -344,7 +368,7 @@ static int prepareConfiguredElfLaunch(const char *elf_path, char *fullpath, size
 		return checkExecutablePath(fullpath, exec_kind);
 	}
 
-	if (isHddLaunchPath(elf_path)) {
+	if (isHddBrowserPath(elf_path)) {
 		loadHddModules();
 		if (!checkExecutablePath(elf_path, exec_kind))
 			return 0;
@@ -442,7 +466,7 @@ static int prepareConfiguredElfLaunch(const char *elf_path, char *fullpath, size
 			snprintf(fullpath, fullpath_size, "%s", elf_path);
 		pathSep = strchr(fullpath, '/');
 		if (pathSep && (pathSep - fullpath < 7) && pathSep[-1] == ':')
-			strcpy(fullpath + (pathSep - fullpath), pathSep + 1);
+			memmove(pathSep, pathSep + 1, strlen(pathSep));
 		return 1;
 	}
 
@@ -494,14 +518,14 @@ static int LaunchNeutrinoIso(const char *iso_path, char *message, size_t message
 	static NEUTRINO_OPTION_ARGS option_args;
 	NEUTRINO_LAUNCH_OPTIONS options;
 	char gameID[NEUTRINO_GAME_ID_SIZE];
-	int have_gameid, show_gameid;
+	int have_gameid, show_gameid, allow_dev9;
 	char *args[3 + NEUTRINO_OPTION_ARGC_MAX];
 	int exec_kind, option_argc, i, argc = 3;
 
 	if (!isIsoLaunchPath(iso_path))
 		return 0;
 	if (setting->disable_neutrino) {
-		snprintf(message, message_size, "NEUTRINO support is disabled.");
+		snprintf(message, message_size, "%s", LNG(Launch_NEUTRINO_Disabled));
 		return 1;
 	}
 
@@ -510,7 +534,11 @@ static int LaunchNeutrinoIso(const char *iso_path, char *message, size_t message
 		return 1;
 	}
 
-	if (!showNeutrinoLaunchOptions(iso_path, &options)) {
+	if (!prepareNeutrinoMediaPath(iso_path, iso_arg, &allow_dev9)) {
+		snprintf(message, message_size, LNG(Launch_ISO_Error), iso_path);
+		return 1;
+	}
+	if (!showNeutrinoLaunchOptions(iso_path, allow_dev9, &options)) {
 		message[0] = '\0';
 		return 1;
 	}
@@ -524,7 +552,6 @@ static int LaunchNeutrinoIso(const char *iso_path, char *message, size_t message
 	}
 
 	copyNeutrinoArgPath(setting->neutrino_file, neutrino_arg0, sizeof(neutrino_arg0));
-	copyNeutrinoMediaPath(iso_path, iso_arg, sizeof(iso_arg));
 	copyNeutrinoArgPath(neutrino_fullpath, cwd_path, sizeof(cwd_path));
 	if (!copyPathDirectory(cwd_path, cwd_path, sizeof(cwd_path)) ||
 	    snprintf(cwd_arg, sizeof(cwd_arg), "-cwd=%s", cwd_path) >= (int)sizeof(cwd_arg)) {
@@ -554,7 +581,7 @@ static int LaunchNeutrinoIso(const char *iso_path, char *message, size_t message
 	show_gameid = have_gameid && !setting->cdrom_disable_gameid;
 	CleanUpForExec();
 	if (show_gameid)
-		displayRetroGemGameID(gameID, 2);
+		displayRetroGemGameID(gameID, 1);
 	RunLoaderElfWithArgs(neutrino_fullpath, neutrino_party, argc, args, 0);
 	return 1;
 }
@@ -632,6 +659,34 @@ static void executeBrowserSelection(char *selected_path, const MainExecuteContex
 	}
 }
 
+// Probe the configured spelling first, then the two physical memory cards.
+static int resolveOsdsysPath(char *path, size_t capacity, const char *configured)
+{
+	int n = snprintf(path, capacity, "%s", configured);
+	if (n < 0 || (size_t)n >= capacity)
+		return 0;
+	if (wleExists(path))
+		return 1;
+	if (strncmp(path, "mc:", 3) || (size_t)n + 1 >= capacity)
+		return 0;
+	memmove(path + 3, path + 2, n - 1);  // Include the colon and terminator.
+	path[2] = '0';
+	if (wleExists(path))
+		return 1;
+	path[2] = '1';
+	return wleExists(path);
+}
+
+static void launchMcKelf(const char *path)
+{
+	char arg[MAX_PATH + sizeof("-x ") - 1];
+	char *args[] = {"-m rom0:SIO2MAN", "-m rom0:MCMAN", "-m rom0:MCSERV", arg};
+
+	snprintf(arg, sizeof(arg), "-x %s", path);
+	CleanUpForExec();
+	LoadExecPS2("moduleload", 4, args);
+}
+
 // Execute. Execute an action. May be called recursively.
 // For any path specified, its device must be accessible.
 //------------------------------
@@ -647,14 +702,18 @@ void ExecuteMainAction(char *pathin, const MainExecuteContext *ctx)
 	char *p;
 	int x, t = 0;
 	int ember_launch = 0;
+	int launch_iop_reset;
 	char dvdpl_path[] = "mc0:/BREXEC-DVDPLAYER/dvdplayer.elf";
 	int dvdpl_update;
 #ifdef XFROM
 	char mbr_mem_arg[32];
 #endif
 
-	if (ctx == NULL || pathin == NULL || pathin[0] == 0)
+	if (ctx == NULL || pathin == NULL || pathin[0] == 0) {
+		prepareElfLaunchIopReset(NULL);
 		return;
+	}
+	launch_iop_reset = takePreparedElfLaunchIopReset(pathin);
 
 	ember_arg0[0] = '\0';
 
@@ -672,7 +731,7 @@ Recurse_for_ESR:  //Recurse here for PS2Disc command with ESR disc
 
 	if (IsPopstarterVcdPath(path)) {
 		if (setting->disable_popstarter) {
-			snprintf(ctx->main_msg, MAX_PATH, "POPSTARTER support is disabled.");
+			snprintf(ctx->main_msg, MAX_PATH, "%s", LNG(Launch_POPSTARTER_Disabled));
 			return;
 		}
 		LaunchPopstarterVcd(path, ctx->main_msg, MAX_PATH);
@@ -684,25 +743,31 @@ Recurse_for_ESR:  //Recurse here for PS2Disc command with ESR disc
 	if (IsEmberDiscImagePath(path)) {
 		LaunchArgsClear();
 		if (setting->disable_ember) {
-			snprintf(ctx->main_msg, MAX_PATH, "EMBER support is disabled.");
+			snprintf(ctx->main_msg, MAX_PATH, "%s", LNG(Launch_Ember_Disabled));
 			return;
 		}
 		if (PrepareEmberLaunch(path, ember_path, sizeof(ember_path),
 		                       ember_arg, sizeof(ember_arg), ctx->main_msg, MAX_PATH) < 0)
 			return;
 		if (BuildEmberArg0Path(ember_path, ember_arg0, sizeof(ember_arg0)) < 0) {
-			snprintf(ctx->main_msg, MAX_PATH, "Ember argv[0] path is too long: %s", ember_path);
+			snprintf(ctx->main_msg, MAX_PATH, LNG(Launch_Ember_Path), ember_path);
 			return;
 		}
 		if (LaunchArgsLoadFromBuffer(path, ember_arg, (int)strlen(ember_arg), ctx->main_msg, MAX_PATH) < 0)
 			return;
 		if (!rebootIopAndLoadDeviceStackForPath(path)) {
 			LaunchArgsClear();
-			snprintf(ctx->main_msg, MAX_PATH, "Unable to reload Ember device drivers: %s", path);
+			snprintf(ctx->main_msg, MAX_PATH, LNG(Launch_Ember_Drivers), path);
 			return;
 		}
 		snprintf(path, sizeof(path), "%s", ember_path);
 		ember_launch = 1;
+	}
+
+	if (launch_iop_reset < 0) {
+		launch_iop_reset = setting->reboot_iop_elf_load;
+		if (!ember_launch && strncmp(path, setting->Misc, strlen(setting->Misc)))
+			launch_iop_reset = chooseElfLaunchIopReset(launch_iop_reset);
 	}
 
 	if (!strncmp(path, "mc", 2)) {
@@ -731,14 +796,14 @@ Recurse_for_ESR:  //Recurse here for PS2Disc command with ESR disc
 		if (PrepareMbrLaunchPayload(path, mbr_mem_arg, sizeof(mbr_mem_arg)) < 0)
 			goto ELFnotFound;
 
-		x = setting->reboot_iop_elf_load;
+		x = launch_iop_reset;
 		CleanUpForExec();
 		LaunchArgsClear();
 		RunLoaderMemory("rom0:HDDBOOT", mbr_mem_arg, x);
 		return;
 	}
 #endif
-	else if (isHddLaunchPath(path)) {
+	else if (isHddBrowserPath(path)) {
 		loadHddModules();
 		if ((t = checkELFheader(path)) <= 0)
 			goto ELFnotFound;
@@ -814,7 +879,7 @@ Recurse_for_ESR:  //Recurse here for PS2Disc command with ESR disc
 			goto ELFnotFound;
 		pathSep = strchr(fullpath, '/');
 		if (pathSep && (pathSep - fullpath < 7) && pathSep[-1] == ':')
-			strcpy(fullpath + (pathSep - fullpath), pathSep + 1);
+			memmove(pathSep, pathSep + 1, strlen(pathSep));
 		goto ELFchecked;
 	} else if (!strncmp(path, "ata", 3)) {
 		char *pathSep;
@@ -837,7 +902,7 @@ Recurse_for_ESR:  //Recurse here for PS2Disc command with ESR disc
 			strcpy(fullpath, path);
 		pathSep = strchr(fullpath, '/');
 		if (pathSep && (pathSep - fullpath < 7) && pathSep[-1] == ':')
-			strcpy(fullpath + (pathSep - fullpath), pathSep + 1);
+			memmove(pathSep, pathSep + 1, strlen(pathSep));
 		goto ELFchecked;
 	} else if (!strncmp(path, "mass", 4)) {
 		char *pathSep;
@@ -875,44 +940,12 @@ Recurse_for_ESR:  //Recurse here for PS2Disc command with ESR disc
 		goto ELFnotFound;
 #endif
 	} else if (!stricmp(path, setting->Misc_OSDSYS)) {
-		char arg0[20], arg1[20], arg2[20], arg3[40];
-		char *args[4] = {arg0, arg1, arg2, arg3};
-		char kelf_loader[40];
-		int fd, argc;
-
+		const char *configured = ctx->default_osdsys_path;
 		if (setting->LK_Flag[SETTING_LK_OSDSYS] && setting->LK_Path[SETTING_LK_OSDSYS][0])
-			strcpy(path, setting->LK_Path[SETTING_LK_OSDSYS]);
-		else
-			strcpy(path, ctx->default_osdsys_path);
-
-		fd = genOpen(path, FIO_O_RDONLY);
-		if (fd >= 0)
-			goto close_fd_and_launch_OSDSYS;
-		if (strncmp(path, "mc:", 3) != 0)
+			configured = setting->LK_Path[SETTING_LK_OSDSYS];
+		if (!resolveOsdsysPath(fullpath, sizeof(fullpath), configured))
 			goto ELFnotFound;
-		strcpy(fullpath, path);
-		path[2] = '0';
-		strcpy(path + 3, fullpath + 2);
-		fd = genOpen(path, FIO_O_RDONLY);
-		if (fd >= 0)
-			goto close_fd_and_launch_OSDSYS;
-		path[2] = '1';
-		fd = genOpen(path, FIO_O_RDONLY);
-		if (fd >= 0)
-			goto close_fd_and_launch_OSDSYS;
-		if (fd < 0)
-			goto ELFnotFound;
-	close_fd_and_launch_OSDSYS:
-		genClose(fd);
-		strcpy(arg0, "-m rom0:SIO2MAN");
-		strcpy(arg1, "-m rom0:MCMAN");
-		strcpy(arg2, "-m rom0:MCSERV");
-		sprintf(arg3, "-x %s", path);
-		argc = 4;
-		strcpy(kelf_loader, "moduleload");
-		CleanUpForExec();
-		LoadExecPS2(kelf_loader, argc, args);
-
+		launchMcKelf(fullpath);
 	} else if (!stricmp(path, setting->Misc_PS2Disc)) {
 		drawMsg(LNG(Reading_SYSTEMCNF));
 		party[0] = 0;
@@ -923,7 +956,7 @@ Recurse_for_ESR:  //Recurse here for PS2Disc command with ESR disc
 		}
 		if (BootDiscType == 1) {  //Boot a PS1 disc
 			char disc_gameid[12];
-			int have_disc_gameid;
+			int have_disc_gameid, show_disc_gameid;
 			char *args[2] = {SystemCnf_BOOT, SystemCnf_VER};
 
 			have_disc_gameid = buildLaunchGameID(SystemCnf_BOOT, disc_gameid, sizeof(disc_gameid));
@@ -932,9 +965,10 @@ Recurse_for_ESR:  //Recurse here for PS2Disc command with ESR disc
 				applyXPARAM(disc_gameid);
 			}
 
+			show_disc_gameid = have_disc_gameid && !setting->cdrom_disable_gameid;
 			CleanUpForExec();
-			if (have_disc_gameid && !setting->cdrom_disable_gameid)
-				displayRetroGemGameID(disc_gameid, 2);
+			if (show_disc_gameid)
+				displayRetroGemGameID(disc_gameid, 1);
 			LoadExecPS2("rom0:PS1DRV", 2, args);
 			sprintf(ctx->main_msg, "PS1DRV %s", LNG(Failed));
 			goto Done_PS2Disc;
@@ -953,20 +987,13 @@ Recurse_for_ESR:  //Recurse here for PS2Disc command with ESR disc
 				}
 
 				//DVD Video Disc, so launch DVD player
-				char arg0[20], arg1[20], arg2[20], arg3[40];
-				char *args[4] = {arg0, arg1, arg2, arg3};
-				char kelf_loader[40];
+				char arg0[] = "-k rom1:EROMDRVA", arg2[] = "-x erom0:DVDPLA";
+				char *args[] = {arg0, "-m erom0:UDFIO", arg2};
 				char MG_region[10];
-				int i, pos, tst, argc;
+				int i, pos, tst;
 
 				if ((tst = SifLoadModule("rom0:ADDDRV", 0, NULL)) < 0)
 					goto Fail_DVD_Video;
-
-				strcpy(arg0, "-k rom1:EROMDRVA");
-				strcpy(arg1, "-m erom0:UDFIO");
-				strcpy(arg2, "-x erom0:DVDPLA");
-				argc = 3;
-				strcpy(kelf_loader, "moduleload2 rom1:UDNL rom1:DVDCNF");
 
 				strcpy(MG_region, "ACEJMORU");
 				pos = strlen(arg0) - 1;
@@ -998,17 +1025,12 @@ Recurse_for_ESR:  //Recurse here for PS2Disc command with ESR disc
 				if ((tst < 0) && (dvdpl_update == 0))
 					goto Fail_PS2Disc;  //We must abort if no working kelf found
 
-				if (dvdpl_update) {  // Launch DVD player from memory card
-					strcpy(arg0, "-m rom0:SIO2MAN");
-					strcpy(arg1, "-m rom0:MCMAN");
-					strcpy(arg2, "-m rom0:MCSERV");
-					sprintf(arg3, "-x %s", dvdpl_path);  // -x :elf is encrypted for mc
-					argc = 4;
-					strcpy(kelf_loader, "moduleload");
+				if (dvdpl_update) {
+					launchMcKelf(dvdpl_path);
+				} else {
+					CleanUpForExec();
+					LoadExecPS2("moduleload2 rom1:UDNL rom1:DVDCNF", 3, args);
 				}
-
-				CleanUpForExec();
-				LoadExecPS2(kelf_loader, argc, args);
 
 			Fail_DVD_Video:
 				sprintf(ctx->main_msg, "DVD-Video %s", LNG(Failed));
@@ -1036,6 +1058,12 @@ Recurse_for_ESR:  //Recurse here for PS2Disc command with ESR disc
 
 		CleanUpForExec();
 		ExecOSD(1, args);
+#ifdef FTP_SERVER
+	} else if (!strncmp(path, setting->Misc, strlen(setting->Misc)) &&
+	           !stricmp(path + strlen(setting->Misc), FTP_SERVER_NAME)) {
+		runFtpServer(ctx->main_msg);
+		return;
+#endif
 #ifdef ETH
 	} else if (!stricmp(path, setting->Misc_PS2Net)) {
 		ctx->main_msg[0] = 0;
@@ -1045,8 +1073,10 @@ Recurse_for_ESR:  //Recurse here for PS2Disc command with ESR disc
 #endif
 	} else if (!stricmp(path, setting->Misc_PS2PowerOff)) {
 		ctx->main_msg[0] = 0;
-		drawMsg(LNG(Powering_Off_Console));
-		setupPowerOff();
+		if (!setupPowerOff()) {
+			snprintf(ctx->main_msg, MAX_PATH, "%s %s", LNG(PS2PowerOff), LNG(Failed));
+			return;
+		}
 		closeAllAndPoweroff();
 		return;
 	} else if (!stricmp(path, setting->Misc_HddManager)) {
@@ -1127,23 +1157,27 @@ Recurse_for_ESR:  //Recurse here for PS2Disc command with ESR disc
 				show_launch_gameid = buildLaunchGameID(fullpath, launch_gameid, sizeof(launch_gameid));
 			}
 
-			x = ember_launch ? 0 : setting->reboot_iop_elf_load;
+			x = ember_launch ? 0 : launch_iop_reset;
 			CleanUpForExec();
 			if (show_launch_gameid)
-				displayRetroGemGameID(launch_gameid, 2);
-			if (ember_arg0[0] != '\0')
+				displayRetroGemGameID(launch_gameid, 1);
+			if (ember_arg0[0] != '\0') {
 				RunLoaderElfWithArg0(fullpath, party, path, ember_arg0, t, x);
-			else
-				RunLoaderElf(fullpath, party, path, t, x);
+			} else {
+				// The PS2Disc action is a menu label. The game expects the BOOT2 path.
+				RunLoaderElf(fullpath, party, disc_launch ? fullpath : path, t, x);
+			}
 		}
 	} else {  //Invalid path
 		t = 0;
 	ELFnotFound:
 		LaunchArgsClear();
 		if (t == 0)
-			sprintf(ctx->main_msg, "%s %s.", fullpath, LNG(is_Not_Found));
+			snprintf(ctx->main_msg, MAX_PATH, "%.*s %s.",
+			         statusPathWidth(LNG(is_Not_Found), sizeof(" .")), fullpath, LNG(is_Not_Found));
 		else
-			sprintf(ctx->main_msg, "%s: %s.", LNG(This_file_isnt_an_ELF), fullpath);
+			snprintf(ctx->main_msg, MAX_PATH, "%s: %.*s.", LNG(This_file_isnt_an_ELF),
+			         statusPathWidth(LNG(This_file_isnt_an_ELF), sizeof(": .")), fullpath);
 		return;
 	}
 }

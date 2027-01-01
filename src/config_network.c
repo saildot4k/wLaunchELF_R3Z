@@ -2,6 +2,7 @@
 // File name:   config_network.c
 //---------------------------------------------------------------------------
 #include "config_private.h"
+#include "init.h"
 #include <stdlib.h>
 
 //---------------------------------------------------------------------------
@@ -11,87 +12,68 @@ static void saveNetworkSettings(char *Message, const char *target_path)
 {
 	char firstline[50];
 	int out_fd, in_fd;
-	int ret = 0, i = 0;
-	int size, sizeleft = 0;
+	int i = 0, sizeleft = 0;
 	char *ipconfigfile = 0;
 	char path[MAX_PATH];
 
-	// Default message, will get updated if save is sucessfull
-	sprintf(Message, "%s", LNG(Saved_Failed));
+	snprintf(Message, MAX_PATH, "%s", LNG(Saved_Failed));
+	snprintf(firstline, sizeof(firstline), "%s %s %s\n\r", ip, netmask, gw);
 
-	sprintf(firstline, "%s %s %s\n\r", ip, netmask, gw);
-
-	if (target_path == NULL || target_path[0] == '\0')
+	if (configPrepareSavePath(target_path, path) < 0)
 		return;
-
-
 
 	// Preserve any existing data beyond the first line of the selected target.
-
-	if (genFixPath(target_path, path) >= 0)
-		in_fd = genOpen(path, FIO_O_RDONLY);
-	else
-		in_fd = -1;
-
+	in_fd = genOpen(path, FIO_O_RDONLY);
 	if (in_fd >= 0) {
-
-		size = genLseek(in_fd, 0, SEEK_END);
-		DPRINTF("%s: size of existing file is %ibytes\n\r", __func__, size);
-
-		if (size > 0 && (ipconfigfile = (char *)memalign(64, size)) != NULL) {
-			int read_size;
-
-			genLseek(in_fd, 0, SEEK_SET);
-			read_size = genRead(in_fd, ipconfigfile, size);
-			if (read_size > 0) {
-				size = read_size;
-				for (i = 0; i < size && ipconfigfile[i] != '\r' && ipconfigfile[i] != '\n'; i++)
-					;
-				while (i < size && (ipconfigfile[i] == '\r' || ipconfigfile[i] == '\n'))
-					i++;
-				sizeleft = size - i;
-			}
-		}
-
-		genClose(in_fd);
-	}
-
-	// Writing the data out
-
-	configEnsureSysconfDir(target_path);
-	if (genFixPath(target_path, path) < 0) {
-		if (ipconfigfile != NULL)
+		int size = genLseek(in_fd, 0, SEEK_END);
+		if (size > 0)
+			ipconfigfile = memalign(64, size);
+		// Never truncate a file whose trailing settings we couldn't read.
+		if (size < 0 || (size > 0 && (!ipconfigfile || genLseek(in_fd, 0, SEEK_SET) < 0 ||
+		                               genRead(in_fd, ipconfigfile, size) != size))) {
+			genClose(in_fd);
 			free(ipconfigfile);
-		return;
+			return;
+		}
+		genClose(in_fd);
+		while (i < size && ipconfigfile[i] != '\r' && ipconfigfile[i] != '\n')
+			i++;
+		while (i < size && (ipconfigfile[i] == '\r' || ipconfigfile[i] == '\n'))
+			i++;
+		sizeleft = size - i;
 	}
+
 	out_fd = genOpen(path, FIO_O_WRONLY | FIO_O_TRUNC | FIO_O_CREAT);
 	if (out_fd >= 0) {
-		mcSync(0, NULL, &ret);
-		genWrite(out_fd, firstline, strlen(firstline));
-		mcSync(0, NULL, &ret);
+		int len = strlen(firstline);
+		int written = genWrite(out_fd, firstline, len) == len;
+		if (written && sizeleft > 0)
+			written = genWrite(out_fd, &ipconfigfile[i], sizeleft) == sizeleft;
 
-		// If we have any extra data, spit that out too.
-		if (sizeleft > 0) {
-			mcSync(0, NULL, &ret);
-			genWrite(out_fd, &ipconfigfile[i], sizeleft);
-			mcSync(0, NULL, &ret);
+		if (genClose(out_fd) >= 0 && written) {
+			snprintf(Message, MAX_PATH, "%s %.*s", LNG(Saved), MAX_PATH - 4, target_path);
+			snprintf(LoadedIPConfigPath, sizeof(LoadedIPConfigPath), "%s", target_path);
 		}
-
-		snprintf(Message, MAX_PATH, "%s %.*s", LNG(Saved), MAX_PATH - 4, target_path);
-		snprintf(LoadedIPConfigPath, sizeof(LoadedIPConfigPath), "%s", target_path);
-
-		genClose(out_fd);
-	}
-	if (ipconfigfile != NULL)
-		free(ipconfigfile);
+	} else
+		snprintf(Message, MAX_PATH, "%s (%d) %s", LNG(Saved_Failed), out_fd, target_path);
+	free(ipconfigfile);
 }
 
-static void applyNetworkSettings(const data_ip_struct *ipdata)
+static void applyNetworkSettings(const data_ip_struct *ipdata, const char *save_path, char *message)
 {
 	snprintf(ip, sizeof(ip), "%i.%i.%i.%i", ipdata->ip[0], ipdata->ip[1], ipdata->ip[2], ipdata->ip[3]);
 	snprintf(netmask, sizeof(netmask), "%i.%i.%i.%i", ipdata->nm[0], ipdata->nm[1], ipdata->nm[2], ipdata->nm[3]);
 	snprintf(gw, sizeof(gw), "%i.%i.%i.%i", ipdata->gw[0], ipdata->gw[1], ipdata->gw[2], ipdata->gw[3]);
 	updateIpConfigRuntimeState();
+
+	// Finish writing IPCONFIG.DAT before a driver reload can unmount it.
+	if (save_path)
+		saveNetworkSettings(message, save_path);
+	if (!reloadNetworkModulesIfNeeded()) {
+		char error[MAX_TEXT_LINE + 1];
+		snprintf(error, sizeof(error), "%s %s", LNG(Net_Config), LNG(Failed));
+		DebugDisp(error);
+	}
 }
 
 //---------------------------------------------------------------------------
@@ -129,7 +111,7 @@ static data_ip_struct BuildOctets(char *ip, char *nm, char *gw)
 
 	// Populate 3 arrays with the ip address (as ints)
 
-	data_ip_struct iplist;
+	data_ip_struct iplist = {0};
 
 	ipStringToOctet(ip, iplist.ip);
 	ipStringToOctet(nm, iplist.nm);
@@ -243,27 +225,23 @@ void Config_Network(void)
 							ipdata.gw[l - 2]++;
 						}
 					}
-
-					} else if (s == CONFIG_NET_SAVE) {
-						save_target = configSaveTargetPrompt(save_override_path, save_cwd_path, save_sysconf_path, LoadedIPConfigPath, has_override_path);
-						if (save_target != CONFIG_SAVE_TARGET_CANCEL) {
-							applyNetworkSettings(&ipdata);
-
-							if (save_target == CONFIG_SAVE_TARGET_OVERRIDE)
-								save_path = save_override_path;
-							else if (save_target == CONFIG_SAVE_TARGET_CWD)
-								save_path = save_cwd_path;
-							else
-								save_path = save_sysconf_path;
-							configRefreshSaveTargetForWrite(save_target, save_path, MAX_PATH, "IPCONFIG.DAT", LoadedIPConfigPath);
-							saveNetworkSettings(NetMsg, save_path);
-						}
-					} else {  //s == CONFIG_NET_RETURN
-						applyNetworkSettings(&ipdata);
-						return;
+				} else if (s == CONFIG_NET_SAVE) {
+					save_target = configSaveTargetPrompt(save_override_path, save_cwd_path, save_sysconf_path, LoadedIPConfigPath, has_override_path);
+					if (save_target != CONFIG_SAVE_TARGET_CANCEL) {
+						if (save_target == CONFIG_SAVE_TARGET_OVERRIDE)
+							save_path = save_override_path;
+						else if (save_target == CONFIG_SAVE_TARGET_CWD)
+							save_path = save_cwd_path;
+						else
+							save_path = save_sysconf_path;
+						applyNetworkSettings(&ipdata, save_path, NetMsg);
 					}
+				} else if (s == CONFIG_NET_RETURN) {
+					applyNetworkSettings(&ipdata, NULL, NetMsg);
+					return;
+				}
 			} else if (new_pad & PAD_TRIANGLE) {
-				applyNetworkSettings(&ipdata);
+				applyNetworkSettings(&ipdata, NULL, NetMsg);
 				return;
 			}
 		}

@@ -178,8 +178,10 @@ void mmce_sio2_set_use_alarm(int value)
     mmce_sio2_use_alarm = value;
 }
 
-int mmce_sio2_tx_rx_pio(u8 tx_size, u8 rx_size, u8 *tx_buf, u8 *rx_buf, iop_sys_clock_t *timeout)
+int mmce_sio2_tx_rx_pio(u8 tx_size, u8 rx_size, const void *tx_data, void *rx_data, iop_sys_clock_t *timeout)
 {
+    const u8 *tx_buf = tx_data;
+    u8 *rx_buf = rx_data;
     u32 resbits;
 
     //Reset SIO2 + FIFO pointers, enable interrupts

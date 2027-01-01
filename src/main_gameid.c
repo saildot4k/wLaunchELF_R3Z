@@ -52,7 +52,9 @@ void displayRetroGemGameID(const char *gameID, int frames)
 	}
 
 	gsKit_init_screen(gid_gs);
-	gsKit_display_buffer(gid_gs);
+	/* For a single frame, keep the draw buffer hidden until the VSync flip. */
+	if (frames > 1)
+		gsKit_display_buffer(gid_gs);
 	gsKit_mode_switch(gid_gs, GS_ONESHOT);
 
 	memset(data, 0, sizeof(data));

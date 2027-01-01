@@ -34,7 +34,7 @@ void mmce_sio2_update_ack_wait_cycles(int cycles);
 void mmce_sio2_set_use_alarm(int value);
 
 //RX TX PIO single transfer (1-256 bytes)
-int mmce_sio2_tx_rx_pio(u8 tx_size, u8 rx_size, u8 *tx_buf, u8 *rx_buf, iop_sys_clock_t *timeout);
+int mmce_sio2_tx_rx_pio(u8 tx_size, u8 rx_size, const void *tx_data, void *rx_data, iop_sys_clock_t *timeout);
 
 //RX DMA n * 256
 int mmce_sio2_rx_dma(u8 *buffer, u32 size);

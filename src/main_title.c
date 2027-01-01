@@ -537,6 +537,8 @@ static void appendText(char *out, size_t out_size, size_t *out_pos, const char *
 	}
 }
 
+// drawScr polls once per frame and schedules both buffers for redraw.
+// Formatting a status message before drawScr must not consume that update.
 void menuTitleFormatClock(char *out, size_t out_size)
 {
 	size_t out_pos = 0;
@@ -548,7 +550,6 @@ void menuTitleFormatClock(char *out, size_t out_size)
 	if (!menuTitleUsesClock())
 		return;
 
-	menuTitleUpdateAsync(!title_clock.initialized);
 	if (menuTitleUsesTime())
 		appendText(out, out_size, &out_pos,
 		           title_clock.time_text[0] != '\0' ? title_clock.time_text : "--:--:--");
@@ -571,7 +572,6 @@ void menuTitleFormatTemperature(char *out, size_t out_size)
 	if (!menuTitleUsesTemp())
 		return;
 
-	menuTitleUpdateAsync(!title_temp.checked);
 	appendText(out, out_size, &out_pos, title_temp.text);
 }
 
@@ -584,9 +584,6 @@ void menuTitleFormat(char *out, size_t out_size)
 		return;
 
 	out[0] = '\0';
-
-	if (menuTitleUsesDynamicTokens())
-		menuTitleUpdateAsync(menuTitleUsesClock() && !title_clock.initialized);
 
 	src = MENU_TITLE_FORMAT;
 	while (*src != '\0') {

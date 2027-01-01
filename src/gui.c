@@ -1,5 +1,12 @@
 #include "launchelf.h"
 
+// Reserve space for punctuation and the terminator before clipping a displayed path.
+int statusPathWidth(const char *label, size_t reserved)
+{
+	size_t used = strlen(label) + reserved;
+	return used < MAX_PATH ? (int)(MAX_PATH - used) : 0;
+}
+
 int ynDialog(const char *message)
 {
 	char msg[512];
@@ -8,7 +15,7 @@ int ynDialog(const char *message)
 	int i, x, len, ret;
 	int event, post_event = 0;
 
-	strcpy(msg, message);
+	snprintf(msg, sizeof(msg), "%s", message);
 
 	for (i = 0, n = 1; msg[i] != 0; i++) {
 		if (msg[i] == '\n') {
@@ -95,7 +102,7 @@ void nonDialog(char *message)
 		return;
 	}
 
-	strcpy(msg, message);
+	snprintf(msg, sizeof(msg), "%s", message);
 
 	for (i = 0, n = 1; msg[i] != 0; i++) {
 		if (msg[i] == '\n') {
@@ -127,9 +134,23 @@ void nonDialog(char *message)
 	}
 }
 
-// keyboard returns string length, or -1 when cancelled.
-int keyboard(char *out, int max)
+// A new prompt can open while the previous button is down, even after
+// a driver reset has cleared pad history. Let it draw while waiting.
+int promptInputReady(int *ready)
 {
+	if (*ready)
+		return 1;
+	if (!readPadButtonsHeld()) {
+		clearPadPressState();
+		*ready = 1;
+	}
+	return 0;
+}
+
+// keyboard returns string length, or -1 when cancelled.
+static int keyboardInput(char *out, int max, int repeat)
+{
+	int ready = repeat;
 	int event, post_event = 0;
 	const int
 	    WFONTS = VKEY_LAYOUT_COLS,
@@ -166,7 +187,7 @@ int keyboard(char *out, int max)
 	event = 1;
 	while (1) {
 		waitPadReady(0, 0);
-		if (readpad_no_KB()) {
+		if (promptInputReady(&ready) && (repeat ? readpad_no_KB() : readpad_noKBnoRepeat())) {
 			if (new_pad)
 				event |= 2;
 			if (new_pad & PAD_UP) {
@@ -248,7 +269,7 @@ int keyboard(char *out, int max)
 			}
 		}
 
-		if (setting->usbkbd_used && ensureUsbKeyboardReady() && PS2KbdRead(&KeyPress)) {
+		if (ready && setting->usbkbd_used && ensureUsbKeyboardReady() && PS2KbdRead(&KeyPress)) {
 			event |= 2;
 
 			if (KeyPress == PS2KBD_ESCAPE_KEY) {
@@ -388,4 +409,14 @@ int keyboard(char *out, int max)
 		event = 0;
 	}
 	return strlen(out);
+}
+
+int keyboard(char *out, int max)
+{
+	return keyboardInput(out, max, 1);
+}
+
+int keyboardNoRepeat(char *out, int max)
+{
+	return keyboardInput(out, max, 0);
 }

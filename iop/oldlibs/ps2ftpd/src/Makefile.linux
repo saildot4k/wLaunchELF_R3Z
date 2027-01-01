@@ -2,9 +2,9 @@
 
 TARGET=ps2ftpd
 
-CFLAGS:=$(CFLAGS) -Wall -DLINUX
+CFLAGS:=$(CFLAGS) -Wall -DLINUX -I../../../../include
 
-SOURCES=$(wildcard *.c)
+SOURCES=$(filter-out FtpControl.c,$(wildcard *.c))
 HEADERS=$(wildcard *.h)
 OBJECTS=$(patsubst %.c,%.o,$(SOURCES))
 

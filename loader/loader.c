@@ -13,6 +13,7 @@
 #include "string.h"
 #include "errno.h"
 #include <elf.h>
+#include <stddef.h>
 #include <ps2sdkapi.h>
 
 #define NEWLIB_PORT_AWARE
@@ -21,6 +22,7 @@
 
 #define USER_MEM_START_ADDR 0x100000
 #define PFS_MOUNTPOINT_COUNT 4
+#define DISC_MAX_ARGS 16
 
 enum dev9_cleanup_mode {
 	DEV9_CLEANUP_NONE = 0,
@@ -96,17 +98,20 @@ static int parseMemPath(const char *path, u32 *addr, u32 *size)
 	return 0;
 }
 
-static void clearUserMem(void)
+extern u8 loaderEnd[], discStubStart[], discStubEnd[];
+extern void discExec(void *arg) __attribute__((noreturn));
+
+static void clearUserMem(u32 start)
 {
 	u32 addr, end;
 
 	end = GetMemorySize();
-	for (addr = USER_MEM_START_ADDR; addr < end; addr += 64) {
+	for (addr = start; addr < end; addr += 64) {
 		asm volatile(
 		    "\tsq $0, 0(%0) \n"
 		    "\tsq $0, 16(%0) \n"
 		    "\tsq $0, 32(%0) \n"
-		    "\tsq $0, 48(%0) \n" ::"r"(addr));
+		    "\tsq $0, 48(%0) \n" ::"r"(addr) : "memory");
 	}
 }
 
@@ -116,7 +121,7 @@ static void clearUserMemPreserving(u32 preserve_addr, u32 preserve_size)
 
 	end = GetMemorySize();
 	if (preserve_addr < USER_MEM_START_ADDR || preserve_addr >= end || preserve_size == 0) {
-		clearUserMem();
+		clearUserMem(USER_MEM_START_ADDR);
 		return;
 	}
 
@@ -229,12 +234,100 @@ static int loadEmbeddedPayload(char *elf_path, int argc, char *argv[], int reset
 	return 0;
 }
 
+// ExecPS2 preserves the caller's thread ID. Some retail games wake thread 1
+// explicitly. Keep the arguments outside both the loader and its stack.
+struct disc_exec_args {
+	void *entry;
+	void *gp;
+	int argc;
+	char *argv[DISC_MAX_ARGS + 1];
+	char strings[4096];
+};
+_Static_assert(offsetof(struct disc_exec_args, argv) == 12, "disc_exec.S argument layout");
+
+static struct disc_exec_args discArgs __attribute__((section(".disc_args")));
+static u8 discThreadStack[2048] __attribute__((aligned(16)));
+
+static int startDiscThread(void)
+{
+	ee_thread_status_t status = {0};
+	ee_thread_t thread = {0};
+	int reserved[MAX_THREADS];
+	int count = 0, tid, ret;
+
+	tid = GetThreadId();
+	if (tid <= 0)
+		return -EAGAIN;
+	if (tid == 1)
+		discExec(&discArgs);
+
+	if (ReferThreadStatus(1, &status) >= 0 && status.status != 0) {
+		if (status.status != THS_DORMANT && TerminateThread(1) < 0)
+			return -EBUSY;
+		if (DeleteThread(1) < 0)
+			return -EBUSY;
+	}
+
+	thread.func = discExec;
+	thread.stack = discThreadStack;
+	thread.stack_size = sizeof(discThreadStack);
+	thread.gp_reg = &_gp;
+	thread.initial_priority = 0;
+
+	// Hold other IDs temporarily so the kernel cannot keep reissuing one ID.
+	do {
+		tid = CreateThread(&thread);
+		if (tid <= 1)
+			break;
+		reserved[count++] = tid;
+	} while (count < MAX_THREADS);
+	while (count > 0)
+		DeleteThread(reserved[--count]);
+	if (tid != 1)
+		return tid < 0 ? tid : -EAGAIN;
+
+	ret = StartThread(1, &discArgs);
+	if (ret < 0) {
+		DeleteThread(1);
+		return ret;
+	}
+	ExitDeleteThread();
+	__builtin_unreachable();
+}
+
+static int launchDisc(const t_ExecData *elf, int argc, char *argv[])
+{
+	size_t used = 0;
+	int i;
+
+	if (argc < 1 || argc > DISC_MAX_ARGS)
+		return -E2BIG;
+	discArgs.entry = (void *)elf->epc;
+	discArgs.gp = (void *)elf->gp;
+	discArgs.argc = argc;
+	for (i = 0; i < argc; i++) {
+		size_t len = strlen(argv[i]) + 1;
+		if (len > sizeof(discArgs.strings) - used)
+			return -E2BIG;
+		discArgs.argv[i] = memcpy(discArgs.strings + used, argv[i], len);
+		used += len;
+	}
+	discArgs.argv[argc] = NULL;
+
+	memcpy((void *)discExec, discStubStart, discStubEnd - discStubStart);
+	FlushCache(0);
+	FlushCache(2);
+	return startDiscThread();
+}
+
 static int loadFilePayload(char *elf_path, int argc, char *argv[], int reset_iop, int dev9_cleanup)
 {
 	static t_ExecData elfdata;
+	int disc = !strncmp(elf_path, "cdrom", 5) || !strncmp(elf_path, "cdfs", 4);
 	int ret;
 
-	clearUserMem();
+	// Clean reserved RAM above the loader before loading any game segments.
+	clearUserMem(disc ? (u32)loaderEnd : USER_MEM_START_ADDR);
 	FlushCache(0);
 
 	memset(&elfdata, 0, sizeof(elfdata));
@@ -256,6 +349,8 @@ static int loadFilePayload(char *elf_path, int argc, char *argv[], int reset_iop
 		resetIOP();
 
 	SifExitRpc();
+	if (disc)
+		return launchDisc(&elfdata, argc, argv);
 	ExecPS2((void *)elfdata.epc, (void *)elfdata.gp, argc, argv);
 	return 0;
 }

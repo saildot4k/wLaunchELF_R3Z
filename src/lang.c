@@ -2,6 +2,7 @@
 //File name:    lang.c
 //---------------------------------------------------------------------------
 #include "launchelf.h"
+#include "init.h"
 
 Language Lang_Default[] = {
 #define lang(id, name, value) {value},
@@ -387,6 +388,10 @@ static void updateLocalizedMiscPaths(void)
 						sprintf(setting->LK_Path[i], "%s/%s", LNG(MISC), LNG(PS2Browser));
 					else if (isMiscLaunchNameAlias(tmp + 1, setting->Misc_PS2Net, LNG_DEF(PS2Net)))
 						sprintf(setting->LK_Path[i], "%s/%s", LNG(MISC), LNG(PS2Net));
+#ifdef FTP_SERVER
+					else if (!stricmp(tmp + 1, FTP_SERVER_NAME))
+						sprintf(setting->LK_Path[i], "%s/%s", LNG(MISC), FTP_SERVER_NAME);
+#endif
 					else if (isMiscLaunchNameAlias(tmp + 1, setting->Misc_PS2PowerOff, LNG_DEF(PS2PowerOff)))
 						sprintf(setting->LK_Path[i], "%s/%s", LNG(MISC), LNG(PS2PowerOff));
 					else if (isMiscLaunchNameAlias(tmp + 1, setting->Misc_HddManager, LNG_DEF(HddManager)))

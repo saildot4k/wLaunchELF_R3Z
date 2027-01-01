@@ -8,7 +8,7 @@ enum {
 	DEF_TIMEOUT = 10,
 	DEF_HIDE_PATHS = TRUE,
 #ifdef CUSTOM_COLORS
-	DEF_COLOR1 = GS_SETREG_RGBA(0, 0, 0, 0),  //Backgr
+	DEF_COLOR1 = GS_SETREG_RGBA(0, 0, 0, 0),		   //Backgr
 	DEF_COLOR2 = GS_SETREG_RGBA(0x35, 0x35, 0x35, 0),  //Frame
 	DEF_COLOR3 = GS_SETREG_RGBA(0x6c, 0xce, 0xff, 0),  //Select
 	DEF_COLOR4 = GS_SETREG_RGBA(0xa0, 0xa0, 0xa0, 0),  //Text
@@ -56,6 +56,7 @@ void configFormatSavePathValue(char *dst, size_t dst_size, const char *path, con
 void configAppendPathFile(char *dst, size_t dst_size, const char *dir, const char *filename);
 void configBuildSysconfPath(char *dst, size_t dst_size, const char *filename);
 void configEnsureSysconfDir(const char *path);
+int configPrepareSavePath(const char *target_path, char *resolved_path);
 
 enum CONFIG_SAVE_TARGET {
 	CONFIG_SAVE_TARGET_CANCEL = -1,
@@ -65,7 +66,6 @@ enum CONFIG_SAVE_TARGET {
 };
 
 void configBuildSaveTargets(char *save_override_path, size_t save_override_path_size, char *save_cwd_path, size_t save_cwd_path_size, char *save_sysconf_path, size_t save_sysconf_path_size, const char *filename, const char *loaded_path, int *has_override_path);
-void configRefreshSaveTargetForWrite(enum CONFIG_SAVE_TARGET save_target, char *target_path, size_t target_path_size, const char *filename, const char *loaded_path);
 int configSaveTargetPrompt(const char *save_override_path, const char *save_cwd_path, const char *save_sysconf_path, const char *loaded_path, int has_override_path);
 
 int CheckMC(void);

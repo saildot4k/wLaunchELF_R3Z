@@ -38,9 +38,17 @@ static void DESEncryptPassword(u32 id_lo, u32 id_hi, char *password_out, const c
 
 void apaEncryptPassword(const char *id, char *password_out, const char *password_in)
 {
-	char password[APA_PASSMAX];
-	memcpy(password, password_in, APA_PASSMAX);
-	DESEncryptPassword(*(u32*)(id), *(u32*)(id + 4), password_out, password);
+	u32 lo, hi;
+	memcpy(&lo, id, sizeof(lo));
+	memcpy(&hi, id + 4, sizeof(hi));
+	DESEncryptPassword(lo, hi, password_out, password_in);
+}
+
+/* APA permutation tables number bits from 1 (high word MSB) to 64.
+ * Use defined C shifts on both the IOP and host. */
+static u32 passwordBit(u32 lo, u32 hi, unsigned position)
+{
+	return (position <= 32 ? hi : lo) & (0x80000000u >> ((position - 1) & 31));
 }
 
 struct KeyPair{
@@ -115,7 +123,6 @@ static void DESEncryptPassword(u32 id_lo, u32 id_hi, char *password_out, const c
 						0x26, 0x06, 0x2e, 0x0e, 0x36, 0x16, 0x3e, 0x1e, 0x25, 0x05, 0x2d, 0x0d, 0x35, 0x15, 0x3d, 0x1d,
 						0x24, 0x04, 0x2c, 0x0c, 0x34, 0x14, 0x3c, 0x1c, 0x23, 0x03, 0x2b, 0x0b, 0x33, 0x13, 0x3b, 0x1b,
 						0x22, 0x02, 0x2a, 0x0a, 0x32, 0x12, 0x3a, 0x1a, 0x21, 0x01, 0x29, 0x09, 0x31, 0x11, 0x39, 0x19 };
-	u32 BitMask_hi, BitMask_lo;
 	u32 PermutedKeyMask_lo, PermutedKeyMask_hi, Rot2Mask_lo, Rot1Mask_lo, Rot2Mask_hi, Rot1Mask_hi;
 	u32 BitPerm_lo, BitPerm_hi;
 	u32 password_lo, password_hi;
@@ -124,38 +131,19 @@ static void DESEncryptPassword(u32 id_lo, u32 id_hi, char *password_out, const c
 	struct KeyPair pairC[17], pairD[17], pairK[17], pairL[17], pairR[17];
 	struct KeyPair *pPairC, *pPairD, *pPairK, *pPairL, *pPairR;
 	unsigned int i, j, k;
-	int shift;
 
 	//Phase 1 (Permute KEY with Permuted Choice 1)
 	PermutedKey_lo = 0;
 	PermutedKey_hi = 0;
-	BitMask_lo = 0;
-	BitMask_hi = 0x80000000;
 	BitPerm_lo = 0;
 	BitPerm_hi = 0x80000000;
 
-	password_lo = *(const u32*)password;
-	password_hi = *(const u32*)(password + 4);
+	memcpy(&password_lo, password, sizeof(password_lo));
+	memcpy(&password_hi, password + 4, sizeof(password_hi));
 
 	for(i = 0; i < 56; i++)
 	{
-		shift = PC1[i] - 1;
-
-		if((shift << 26) >= 0)
-		{	//0 to 31-bit shift
-			if((shift << 26) > 0)	//Shift all bits left by shift (hi,lo >> shift)
-				key1 = (BitMask_lo >> shift) | (BitMask_hi << (-shift));
-			else	//0-bit shift, which should not happen.
-				key1 = BitMask_lo >> shift;
-
-			key2 = BitMask_hi >> shift;
-		} else {	//>31-bit shift
-			key2 = 0;
-			key1 = BitMask_hi >> shift;
-		}
-
-		//If bit (shift) is set, set the current bit.
-		if(((password_lo & key1) | (password_hi & key2)) != 0)
+		if (passwordBit(password_lo, password_hi, PC1[i]))
 		{
 			PermutedKey_lo |= BitPerm_lo;
 			PermutedKey_hi |= BitPerm_hi;
@@ -253,8 +241,6 @@ static void DESEncryptPassword(u32 id_lo, u32 id_hi, char *password_out, const c
 	}
 
 	//Phase 3
-	BitMask_lo = 0x00000000;
-	BitMask_hi = 0x80000000;
 
 	// Determine all K, through the Permutation of CnDn by PC-2
 	for(pPairC = &pairC[1],pPairD = &pairD[1],pPairK = &pairK[1]; pPairK < &pairK[17]; pPairC++,pPairD++,pPairK++)
@@ -281,23 +267,7 @@ static void DESEncryptPassword(u32 id_lo, u32 id_hi, char *password_out, const c
 
 		for(i = 0; i < 48; i++)
 		{
-			shift = PC2[i] - 1;
-
-			if((shift << 26) >= 0)
-			{	//0 to 31-bit shift
-				if((shift << 26) > 0)	//Shift all bits left by shift (hi,lo >> shift)
-					key1 = (BitMask_lo >> shift) | (BitMask_hi << (-shift));
-				else	//0-bit shift, which should not happen.
-					key1 = BitMask_lo >> shift;
-
-				key2 = BitMask_hi >> shift;
-			} else {	//>31-bit shift
-				key2 = 0;
-				key1 = BitMask_hi >> shift;
-			}
-
-			//If bit (shift) is set, set the current bit.
-			if(((input_lo & key1) | (input_hi & key2)) != 0)
+			if (passwordBit(input_lo, input_hi, PC2[i]))
 			{
 				kVal_lo |= BitPerm_lo;
 				kVal_hi |= BitPerm_hi;
@@ -313,8 +283,6 @@ static void DESEncryptPassword(u32 id_lo, u32 id_hi, char *password_out, const c
 	}
 
 	//Phase 4 (Enciphering)
-	BitMask_lo = 0x00000000;
-	BitMask_hi = 0x80000000;
 	BitPerm_lo = 0x00000000;
 	BitPerm_hi = 0x80000000;
 	PermutedInput_lo = 0;
@@ -323,23 +291,7 @@ static void DESEncryptPassword(u32 id_lo, u32 id_hi, char *password_out, const c
 	//Initial Permutation (IP)
 	for(i = 0; i < 64; i++)
 	{
-		shift = IP[i] - 1;
-
-		if((shift << 26) >= 0)
-		{	//0 to 31-bit shift
-			if((shift << 26) > 0)	//Shift all bits left by shift (hi,lo >> shift)
-				key1 = (BitMask_lo >> shift) | (BitMask_hi << (-shift));
-			else	//0-bit shift, which should not happen.
-				key1 = BitMask_lo >> shift;
-
-			key2 = BitMask_hi >> shift;
-		} else {	//>31-bit shift
-			key2 = 0;
-			key1 = BitMask_hi >> shift;
-		}
-
-		//If bit (shift) is set, set the current bit.
-		if(((id_lo & key1) | (id_hi & key2)) != 0)
+		if (passwordBit(id_lo, id_hi, IP[i]))
 		{
 			PermutedInput_lo |= BitPerm_lo;
 			PermutedInput_hi |= BitPerm_hi;
@@ -351,8 +303,6 @@ static void DESEncryptPassword(u32 id_lo, u32 id_hi, char *password_out, const c
 	}
 
 	//Phase 5 (Key-dependent Computation)
-	BitMask_lo = 0x00000000;
-	BitMask_hi = 0x80000000;
 
 	//L0 and R0 make up the permuted input block.
 	//The lo values are not used.
@@ -375,22 +325,7 @@ static void DESEncryptPassword(u32 id_lo, u32 id_hi, char *password_out, const c
 		//Calculate E(Rn)
 		for(i = 0; i < 48; i++)
 		{
-			shift = Expansion[i] - 1;
-			if((shift << 26) >= 0)
-			{	//0 to 31-bit shift
-				if((shift << 26) > 0)	//Shift all bits left by shift (hi,lo >> shift)
-					key1 = (BitMask_lo >> shift) | (BitMask_hi << (-shift));
-				else	//0-bit shift, which should not happen.
-					key1 = BitMask_lo >> shift;
-
-				key2 = BitMask_hi >> shift;
-			} else {	//>31-bit shift
-				key2 = 0;
-				key1 = BitMask_hi >> shift;
-			}
-
-			//If bit (shift) is set, set the current bit.
-			if(((input_lo & key1) | (input_hi & key2)) != 0)
+			if (passwordBit(input_lo, input_hi, Expansion[i]))
 			{
 				eVal_lo |= BitPerm_lo;
 				eVal_hi |= BitPerm_hi;
@@ -412,29 +347,14 @@ static void DESEncryptPassword(u32 id_lo, u32 id_hi, char *password_out, const c
 		eVal_hi >>= 16;
 
 		//Calculate Sn(Bn), which is stored in the upper 32-bits of the result.
-		for(i = 0, shift = 32; i < 8; i++, shift += 4)
+		for(i = 0; i < 8; i++)
 		{
 			input_lo = sbox[7 - i][((eVal_lo & 0x20) | ((eVal_lo & 0x3F) >> 1 & 0xF) | ((eVal_lo & 0x3F) << 4 & 0x10))];
 			//Shift to the next 6-bit B-block
 			eVal_lo = (eVal_lo >> 6) | (eVal_hi << 26);
 			eVal_hi >>= 6;
 
-			input_hi = 0;
-			if((s32)((u32)shift << 26) >= 0)
-			{	//0 to 31-bit shift
-				if((shift << 26) > 0)	//Shift all bits right by shift (hi,lo >> shift)
-					key3 = (input_hi << shift) | (input_lo >> (-shift));
-				else	//0-bit shift, which should not happen.
-					key3 = input_hi << shift;
-
-				key4 = input_lo << shift;
-			} else {	//>31-bit shift
-				key3 = input_lo << shift;
-				key4 = 0;
-			}
-
-			sVal_lo |= key4;
-			sVal_hi |= key3;
+			sVal_hi |= input_lo << (4 * i);
 		}
 
 		//Phase 7 (Permutation with function P)
@@ -446,22 +366,7 @@ static void DESEncryptPassword(u32 id_lo, u32 id_hi, char *password_out, const c
 		//Calculate P(Sn(K ^ E(Rn)))
 		for(i = 0; i < 32; i++)
 		{
-			shift = Permutation[i] - 1;
-			if((shift << 26) >= 0)
-			{	//0 to 31-bit shift
-				if((shift << 26) > 0)	//Shift all bits left by shift (hi,lo >> shift)
-					key1 = (BitMask_lo >> shift) | (BitMask_hi << (-shift));
-				else	//0-bit shift, which should not happen.
-					key1 = BitMask_lo >> shift;
-
-				key2 = BitMask_hi >> shift;
-			} else {	//>31-bit shift
-				key1 = BitMask_hi >> shift;
-				key2 = 0;
-			}
-
-			//If bit (shift) is set, set the current bit.
-			if(((sVal_lo & key1) | (sVal_hi & key2)) != 0)
+			if (passwordBit(sVal_lo, sVal_hi, Permutation[i]))
 			{
 				pVal_lo |= BitPerm_lo;
 				pVal_hi |= BitPerm_hi;
@@ -480,8 +385,8 @@ static void DESEncryptPassword(u32 id_lo, u32 id_hi, char *password_out, const c
 	//Phase 8 (Final Permutation)
 	output_lo = 0;
 	output_hi = 0;
-	BitMask_lo = BitPerm_lo = 0x00000000;
-	BitMask_hi = BitPerm_hi = 0x80000000;
+	BitPerm_lo = 0x00000000;
+	BitPerm_hi = 0x80000000;
 	//Retrieve preoutput blocks
 	//Ln and Rn lo do not contain anything, hence they are discarded.
 	input_lo = pairR[16].lo | (pairL[16].hi >> 0);
@@ -490,22 +395,7 @@ static void DESEncryptPassword(u32 id_lo, u32 id_hi, char *password_out, const c
 	//Subject the preoutput to the Final Permutation
 	for(i = 0; i < 64; i++)
 	{
-		shift = FP[i] - 1;
-		if((shift << 26) >= 0)
-		{	//0 to 31-bit shift
-			if((shift << 26) > 0)	//Shift all bits left by shift (hi,lo >> shift)
-				key1 = (BitMask_lo >> shift) | (BitMask_hi << (-shift));
-			else	//0-bit shift, which should not happen.
-				key1 = BitMask_lo >> shift;
-
-			key2 = BitMask_hi >> shift;
-		} else {	//>31-bit shift
-			key1 = BitMask_hi >> shift;
-			key2 = 0;
-		}
-
-		//If bit (shift) is set, set the current bit.
-		if(((input_lo & key1) | (input_hi & key2)) != 0)
+		if (passwordBit(input_lo, input_hi, FP[i]))
 		{
 			output_lo |= BitPerm_lo;
 			output_hi |= BitPerm_hi;
@@ -517,6 +407,6 @@ static void DESEncryptPassword(u32 id_lo, u32 id_hi, char *password_out, const c
 	}
 
 	//Encrypted output
-	*(u32*)password_out = output_lo;
-	*(u32*)(password_out + 4) = output_hi;
+	memcpy(password_out, &output_lo, sizeof(output_lo));
+	memcpy(password_out + 4, &output_hi, sizeof(output_hi));
 }

@@ -110,18 +110,19 @@ typedef struct FtpClient
 	struct FtpServer *m_pServer;  // owning server
 
 	int m_iControlSocket;
+	unsigned int m_uiPeerAddress; /* Source IPv4 address, independent of PORT/data sockets. */
 	AuthState m_eAuthState;
 	int m_iAuthAttempt;
 
 	int m_iDataSocket;
 	unsigned int m_uiDataBufferSize;
-	int m_iRemoteAddress[4];  // yeah, I know, but FTP is retarded
+	int m_iRemoteAddress[4];
 	int m_iRemotePort;
 	DataMode m_eDataMode;
 	DataAction m_eDataAction;
 	ConnState m_eConnState;
-	int m_uiDataOffset;
-	int m_iRestartMarker;  // TODO: 64-bit support?
+	u64 m_uiDataOffset;
+	s64 m_iRestartMarker;  // 64-bit: files on ata/usb/mmce can be bigger than 2 GB
 
 	FtpClientContainer m_kContainer;
 
@@ -129,6 +130,7 @@ typedef struct FtpClient
 	char m_CommandBuffer[512];
 
 	FSContext m_kContext;
+	FSRename m_Rename;  // source identity for this connection only
 
 	const char **m_pMessages;
 } FtpClient;
@@ -160,13 +162,10 @@ void FtpClient_OnCmdSite(FtpClient *pClient, const char *pCmd);
 void FtpClient_OnCmdMode(FtpClient *pClient, const char *pMode);
 void FtpClient_OnCmdStru(FtpClient *pClient, const char *pStructure);
 void FtpClient_OnCmdAppe(FtpClient *pClient, const char *pFile);
-void FtpClient_OnCmdRest(FtpClient *pClient, int iMarker);
+void FtpClient_OnCmdRest(FtpClient *pClient, s64 iMarker);
 void FtpClient_OnCmdSize(FtpClient *pClient, const char *pFile);
 void FtpClient_OnCmdFeat(FtpClient *pClient);
 
-void FtpClient_OnSiteMount(FtpClient *pClient, const char *pMountPoint, const char *pMountFile);
-void FtpClient_OnSiteUmount(FtpClient *pClient, const char *pMountPoint);
-void FtpClient_OnSiteSync(FtpClient *pClient, const char *pDeviceName);
 void FtpClient_OnDataConnect(FtpClient *pClient, int *ip, int port);
 void FtpClient_OnDataConnected(FtpClient *pClient);
 void FtpClient_OnDataRead(FtpClient *pClient);

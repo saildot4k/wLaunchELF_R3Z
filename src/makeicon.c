@@ -381,9 +381,12 @@ int make_iconsys(char *title, char *iconname, char *filename)
 	mcIcon icon_sys;
 	int fd;
 
-	memset(((void *)&icon_sys), 0, sizeof(icon_sys));
+	if (strlen(iconname) >= sizeof(icon_sys.view) || strlen(iconname) >= sizeof(icon_sys.copy) ||
+	    strlen(iconname) >= sizeof(icon_sys.del))
+		return -ENAMETOOLONG;
+	memset(&icon_sys, 0, sizeof(icon_sys));
 
-	strcpy((char *)icon_sys.head, "PS2D");
+	memcpy(icon_sys.head, "PS2D", sizeof(icon_sys.head));
 	icon_sys.nlOffset = 0;  //0=automagically wordwrap, otherwise newline position(multiple of 2)
 	icon_title_encode_sjis((unsigned char *)icon_sys.title, sizeof(icon_sys.title), title);
 

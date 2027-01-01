@@ -173,6 +173,7 @@ extern void apaCacheLink(apa_cache_t *clink, apa_cache_t *cnew);
 extern apa_cache_t *apaCacheUnLink(apa_cache_t *clink);
 extern int apaCacheTransfer(apa_cache_t *clink, int type);
 extern void apaCacheFlushDirty(apa_cache_t *clink);
+extern void apaCacheProtectJournal(void);
 extern int apaCacheFlushAllDirty(s32 device);
 extern apa_cache_t *apaCacheGetHeader(s32 device, u32 sector, u32 mode, int *err);
 extern void apaCacheFree(apa_cache_t *clink);

@@ -11,8 +11,16 @@ int ensureUsbKeyboardReady(void);
 #ifdef DS34
 void loadDs34InputModules(void);
 #endif
-void setupPowerOff(void);
+int setupPowerOff(void);
+void pollPowerOff(void);
+void stopConsoleServices(void);
 void closeAllAndPoweroff(void);
+#ifdef DVRP
+int loadPsxRemoteModules(void);
+#ifndef NO_IOP_RESET
+int resetPsxFormatIop(int reload);
+#endif
+#endif
 void startKbd(void);
 void ensureCoreIoStackReady(void);
 void ensureMemoryCardPortAccessible(int port);
@@ -25,8 +33,14 @@ int prepareExploitSignerIop(void);
 #ifdef ETH
 void loadNetModules(void);
 #endif
-#ifdef UDPFS
-int reloadUdpfsModules(void);
+int reloadNetworkModulesIfNeeded(void);
+#ifdef FTP_SERVER
+#define FTP_SERVER_NAME "FTP Server"
+enum { FTP_NO_HDD = 1, FTP_DVR = 2, FTP_XFROM = 4 };
+int prepareFtpDevices(void);
+int ftpSessionActive(void);
+void runFtpServer(char *message);
+int ftpRequestPowerOff(void);
 #endif
 
 #endif

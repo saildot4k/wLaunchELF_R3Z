@@ -212,8 +212,7 @@ int mmce_cmd_get_gameid(void *ptr)
     }
 
     if (rdbuf[0x1] == MMCE_REPLY_CONST) {
-        char* str = &rdbuf[0x4];
-        strcpy(ptr, str);
+        strcpy(ptr, (const char *)&rdbuf[0x4]);
         res = 0;
     } else {
         DPRINTF("%s ERROR: Invalid response from card. Got 0x%x, Expected 0x%x\n", __func__, rdbuf[0x1], MMCE_REPLY_CONST);
@@ -237,8 +236,7 @@ int mmce_cmd_set_gameid(void *ptr)
     wrbuf[0x2] = MMCE_RESERVED;       //reserved byte
     wrbuf[0x3] = len;                 //gameid length
 
-    char *str = &wrbuf[0x4];
-    strcpy(str, ptr);
+    strcpy((char *)&wrbuf[0x4], ptr);
 
     mmce_sio2_lock();
     res = mmce_sio2_tx_rx_pio(len + 5, sizeof(rdbuf), wrbuf, rdbuf, &timeout_1s);

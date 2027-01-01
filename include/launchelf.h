@@ -14,7 +14,7 @@
 #define ULE_VERSION_DEBUG_SUFFIX ""
 #endif
 
-#define ULE_VERSION "v4.80_R3Z" ULE_VERSION_DEBUG_SUFFIX
+#define ULE_VERSION "v4.90_R3Z" ULE_VERSION_DEBUG_SUFFIX
 //#ifndef ULE_VERDATE
 //#define ULE_VERDATE __DATE__
 //#endif
@@ -322,7 +322,7 @@ typedef struct
 	int gw[4];
 } data_ip_struct;
 
-extern char LaunchElfDir[MAX_PATH], LaunchElfBootDir[MAX_PATH], LastDir[MAX_NAME];
+extern char LaunchElfDir[MAX_PATH], LaunchElfBootDir[MAX_PATH], LastDir[MAX_PATH];
 extern char LoadedConfigPath[MAX_PATH], LoadedIPConfigPath[MAX_PATH];
 
 #ifndef IPCONF_MAX_LEN
@@ -447,6 +447,7 @@ void drawSprite(u64 color, int x1, int y1, int x2, int y2);
 void drawPopSprite(u64 color, int x1, int y1, int x2, int y2);
 void drawOpSprite(u64 color, int x1, int y1, int x2, int y2);
 void drawMsg(const char *msg);
+void drawPowerOffMessage(void);
 void drawLastMsg(void);
 void setupGS(void);
 void updateScreenMode(void);
@@ -480,7 +481,9 @@ extern int isRunning;
 #endif
 int setupPad(void);
 int readpad(void);
+u32 readPadButtonsHeld(void);
 int readpad_no_KB(void);
+int readpad_noKBnoRepeat(void);
 int readpad_noRepeat(void);
 void clearPadPressState(void);
 void waitPadReady(int port, int slot);
@@ -534,9 +537,12 @@ void initHOST(void);
 #if defined(ETH) || defined(UDPFS)
 char *makeHostPath(char *dp, char *sp);
 #endif
+int statusPathWidth(const char *label, size_t reserved);
 int ynDialog(const char *message);
 void nonDialog(char *message);
 int keyboard(char *out, int max);
+int keyboardNoRepeat(char *out, int max);
+int promptInputReady(int *ready);
 void genLimObjName(char *uLE_path, int reserve);
 int genFixPath(const char *inp_path, char *gen_path);
 /* mode must use fileXio-compatible flags (FIO_O_*). */
@@ -567,6 +573,9 @@ int setFileList(const char *path, const char *ext, FILEINFO *files, int cnfmode)
 /* hdd.c */
 void DebugDisp(char *Message);
 void hddManager(void);
+const char *hddManagerTitle(void);
+int readHddPrompt(int *ready);
+void waitForHddUsageProbe(void);
 
 /* editor.c */
 enum {

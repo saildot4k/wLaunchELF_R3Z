@@ -2,6 +2,8 @@
 // File name:   pad.c
 //---------------------------------------------------------------------------
 #include "launchelf.h"
+#include "init.h"
+#include "psx_remote.h"
 
 static char padBuf_t[2][256] __attribute__((aligned(64)));
 struct padButtonStatus buttons_t[2];
@@ -12,8 +14,25 @@ u32 new_pad, new_pad_t[2];
 u32 joy_value = 0;
 static int test_joy = 0;
 
+// Read physical buttons without menu repeat, keyboard input, or stale disconnected pads.
+u32 readPadButtonsHeld(void)
+{
+	struct padButtonStatus buttons;
+	u32 held = 0;
+	int port, state;
+
+	for (port = 0; port < 2; port++) {
+		state = padGetState(port, 0);
+		if ((state == PAD_STATE_STABLE || state == PAD_STATE_FINDCTP1) &&
+		    padRead(port, 0, &buttons) != 0)
+			held |= 0xffff ^ buttons.btns;
+	}
+	return held | psxRemoteHeld();
+}
+
 void clearPadPressState(void)
 {
+	psxRemoteClear();
 	memset(old_pad_t, 0, sizeof(old_pad_t));
 	memset(new_pad_t, 0, sizeof(new_pad_t));
 	memset(paddata_t, 0, sizeof(paddata_t));
@@ -29,7 +48,9 @@ void clearPadPressState(void)
 //---------------------------------------------------------------------------
 int readpad_noKBnoRepeat(void)
 {
-	int port, state, ret[2];
+	int port, state, ret[2] = {0};
+
+	pollPowerOff();
 
 	for (port = 0; port < 2; port++) {
 		if ((state = padGetState(port, 0)) == PAD_STATE_STABLE || (state == PAD_STATE_FINDCTP1)) {
@@ -47,7 +68,7 @@ int readpad_noKBnoRepeat(void)
 	}                                       //ends for
 	new_pad = new_pad_t[0] | new_pad_t[1];  //This has only new button bits
 	paddata = paddata_t[0] | paddata_t[1];  //This has all pressed button bits
-	return (ret[0] | ret[1]);
+	return (ret[0] | ret[1]) | psxRemoteMerge(&paddata, &new_pad, 0);
 }
 //------------------------------
 //endfunc readpad_noKBnoRepeat
@@ -59,7 +80,9 @@ int readpad_no_KB(void)
 {
 	static u64 rpt_time[2] = {0, 0};
 	static int rpt_count[2];
-	int port, state, ret[2];
+	int port, state, ret[2] = {0};
+
+	pollPowerOff();
 
 	for (port = 0; port < 2; port++) {
 		if ((state = padGetState(port, 0)) == PAD_STATE_STABLE || (state == PAD_STATE_FINDCTP1)) {
@@ -120,7 +143,7 @@ int readpad_no_KB(void)
 	}      //ends for
 	new_pad = new_pad_t[0] | new_pad_t[1];
 	paddata = paddata_t[0] | paddata_t[1];  //This has all pressed button bits
-	return (ret[0] | ret[1]);
+	return (ret[0] | ret[1]) | psxRemoteMerge(&paddata, &new_pad, 1);
 }
 //------------------------------
 //endfunc readpad_no_KB
@@ -323,6 +346,7 @@ int setupPad(void)
 {
 	int ret, i, port, state, modes;
 
+	psxRemoteStart();
 	padInit(0);
 
 	for (port = 0; port < 2; port++) {

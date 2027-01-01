@@ -3,8 +3,10 @@
 //---------------------------------------------------------------------------
 #include "launchelf.h"
 #include "config_private.h"
+#include "filer_shared.h"
 #include "gui_colors.h"
 #include "init.h"
+#include "main_startup.h"
 #include <stdbool.h>
 #include <stdlib.h>
 
@@ -31,6 +33,7 @@ static const char LK_ID[SETTING_LK_COUNT][10] = {
 char PathPad[MAX_PATH_PAD][MAX_PATH];
 SETTING *setting = NULL;
 static SETTING *tmpsetting;
+static int configPathsMatch(const char *a, const char *b);
 
 void configFormatLabelValue(char *dst, size_t dst_size, const char *label, const char *value)
 {
@@ -91,7 +94,7 @@ void configFormatSavePathValue(char *dst, size_t dst_size, const char *path, con
 	if (path == NULL)
 		path = "";
 
-	suffix = (loaded_path != NULL && loaded_path[0] != '\0' && !stricmp(path, loaded_path)) ? marker : "";
+	suffix = configPathsMatch(path, loaded_path) ? marker : "";
 	path_width = (int)dst_size - (int)strlen(suffix) - 3;
 	if (path_width < 0)
 		path_width = 0;
@@ -302,7 +305,12 @@ void configAppendPathFile(char *dst, size_t dst_size, const char *dir, const cha
 
 	len = strlen(dir);
 	separator = (dir[len - 1] == '/' || dir[len - 1] == '\\' || dir[len - 1] == ':') ? "" : "/";
-	snprintf(dst, dst_size, "%s%s%s", dir, separator, filename);
+	int len_written = snprintf(dst, dst_size, "%s%s%s", dir, separator, filename);
+	if (len_written < 0 || (size_t)len_written >= dst_size) {
+		dst[0] = '\0';
+		return;
+	}
+	normalizeXfromPath(dst, dst_size);
 }
 
 void configBuildSysconfPath(char *dst, size_t dst_size, const char *filename)
@@ -335,15 +343,25 @@ void configBuildSaveTargets(char *save_override_path, size_t save_override_path_
 	configBuildSysconfPathForLoaded(save_sysconf_path, save_sysconf_path_size, filename, loaded_path);
 }
 
-void configRefreshSaveTargetForWrite(enum CONFIG_SAVE_TARGET save_target, char *target_path, size_t target_path_size, const char *filename, const char *loaded_path)
+int configPrepareSavePath(const char *target_path, char *resolved_path)
 {
-	if (target_path == NULL || target_path_size == 0)
-		return;
+	int cold_usb;
 
-	if (save_target == CONFIG_SAVE_TARGET_SYSCONF)
-		configBuildSysconfPathForLoaded(target_path, target_path_size, filename, loaded_path);
-	else
-		configResolveMcAliasPath(target_path, target_path_size);
+	if (!target_path || !target_path[0] || strlen(target_path) >= MAX_PATH)
+		return -1;
+
+	// The selected path survives an IOP reset. Its drivers and mounts do not.
+	// Prepare the exact displayed target before probing or truncating the file.
+	filerRootMcPollIdle();
+	cold_usb = !USB_mass_loaded && (!strncmp(target_path, "usb", 3) || !strncmp(target_path, "mass", 4));
+	if (!ensurePathDeviceStackReady(target_path))
+		return -1;
+	if (cold_usb)
+		prepareUsbRootBrowse();
+	if (genFixPath(target_path, resolved_path) < 0)
+		return -1;
+	configEnsureSysconfDir(target_path);
+	return 0;
 }
 
 void configEnsureSysconfDir(const char *path)
@@ -618,12 +636,15 @@ void saveConfigToPath(char *mainMsg, char *CNF, const char *target_path)
 		}  //ends if
 	}      //ends for
 
-	if (target_path != NULL && target_path[0] != '\0') {
-		snprintf(c, sizeof(c), "%s", target_path);
+	if (target_path != NULL) {
+		if (!target_path[0] || strlen(target_path) >= sizeof(c)) {
+			snprintf(mainMsg, MAX_PATH, "%s %s", LNG(Failed_To_Save), CNF);
+			return;
+		}
+		strcpy(c, target_path);
 	} else {
-		strcpy(c, LaunchElfDir);
-		strcat(c, CNF);
-		ret = genFixPath(c, cnf_path);
+		configAppendPathFile(c, sizeof(c), LaunchElfDir, CNF);
+		ret = configPrepareSavePath(c, cnf_path);
 		if ((ret >= 0) && ((fd = genOpen(cnf_path, FIO_O_RDONLY)) >= 0))
 			genClose(fd);
 		else {                                //Start of clause for failure to use LaunchElfDir
@@ -635,18 +656,19 @@ void saveConfigToPath(char *mainMsg, char *CNF, const char *target_path)
 					char strtmp[MAX_PATH] = "/";
 					strcat(c, strcat(strtmp, CNF));
 				} else {
-					strcpy(c, LaunchElfDir);
-					strcat(c, CNF);
+					configAppendPathFile(c, sizeof(c), LaunchElfDir, CNF);
 				}
 			}
 		}  //End of clause for failure to use LaunchElfDir
 	}
 
-	configEnsureSysconfDir(c);
-	ret = genFixPath(c, cnf_path);
-	if ((ret < 0) || ((fd = genOpen(cnf_path, FIO_O_CREAT | FIO_O_WRONLY | FIO_O_TRUNC)) < 0)) {
-		if (target_path != NULL && target_path[0] != '\0') {
-			sprintf(mainMsg, "%s %s", LNG(Failed_To_Save), CNF);
+	ret = configPrepareSavePath(c, cnf_path);
+	fd = ret < 0 ? ret : genOpen(cnf_path, FIO_O_CREAT | FIO_O_WRONLY | FIO_O_TRUNC);
+	if (fd < 0) {
+		if (target_path != NULL) {
+			int prefix = snprintf(mainMsg, MAX_PATH, "%s (%d) ", LNG(Failed_To_Save), fd);
+			if (prefix >= 0 && prefix < MAX_PATH)
+				snprintf(mainMsg + prefix, MAX_PATH - prefix, "%.*s", MAX_PATH - prefix - 1, c);
 			return;
 		}
 		sprintf(c, "mc%d:/SYS-CONF", getLaunchMcPort());
@@ -655,22 +677,21 @@ void saveConfigToPath(char *mainMsg, char *CNF, const char *target_path)
 			char strtmp[MAX_PATH] = "/";
 			strcat(c, strcat(strtmp, CNF));
 		} else {
-			strcpy(c, LaunchElfDir);
-			strcat(c, CNF);
+			configAppendPathFile(c, sizeof(c), LaunchElfDir, CNF);
 		}
-		ret = genFixPath(c, cnf_path);
-		if ((fd = genOpen(cnf_path, FIO_O_CREAT | FIO_O_WRONLY | FIO_O_TRUNC)) < 0) {
+		if (configPrepareSavePath(c, cnf_path) < 0 ||
+		    (fd = genOpen(cnf_path, FIO_O_CREAT | FIO_O_WRONLY | FIO_O_TRUNC)) < 0) {
 			sprintf(mainMsg, "%s %s", LNG(Failed_To_Save), CNF);
 			return;
 		}
 	}
-	ret = genWrite(fd, &tmp, CNF_size);
-	if (ret == CNF_size) {
+	ret = genWrite(fd, tmp, CNF_size);
+	if (genClose(fd) >= 0 && ret == CNF_size) {
 		snprintf(LoadedConfigPath, sizeof(LoadedConfigPath), "%s", c);
-		sprintf(mainMsg, "%s (%s)", LNG(Saved_Config), c);
+		snprintf(mainMsg, MAX_PATH, "%s (%.*s)", LNG(Saved_Config),
+		         statusPathWidth(LNG(Saved_Config), sizeof(" ()")), c);
 	} else
 		sprintf(mainMsg, "%s (%s)", LNG(Failed_writing), CNF);
-	genClose(fd);
 }
 void saveConfig(char *mainMsg, char *CNF)
 {
@@ -1063,7 +1084,7 @@ static void configFormatSavePromptLine(char *dst, size_t dst_size, const char *p
 	if (path == NULL)
 		path = "";
 
-	suffix = (loaded_path != NULL && loaded_path[0] != '\0' && !stricmp(path, loaded_path)) ? marker : "";
+	suffix = configPathsMatch(path, loaded_path) ? marker : "";
 	prefix_len = snprintf(dst, dst_size, " \"");
 	if (prefix_len < 0 || prefix_len >= (int)dst_size) {
 		dst[dst_size - 1] = '\0';
@@ -1093,6 +1114,7 @@ static void configNormalizeComparablePath(const char *src, char *dst, size_t dst
 	}
 
 	snprintf(dst, dst_size, "%s", src);
+	normalizeXfromPath(dst, dst_size);
 	if (configPathIsDisc(dst)) {
 		len = strlen(dst);
 		if (len >= 2 && dst[len - 2] == ';' && dst[len - 1] == '1')
@@ -1213,7 +1235,7 @@ int configSaveTargetPrompt(const char *save_override_path, const char *save_cwd_
 	int option_count;
 	int sel;
 	int default_sel;
-	int event, post_event;
+	int event, post_event = 0;
 	int i;
 	int ret;
 	int tw;
@@ -1436,9 +1458,9 @@ void config(char *mainMsg, char *CNF)
 								save_path = save_cwd_path;
 							else
 								save_path = save_sysconf_path;
-							configRefreshSaveTargetForWrite(save_target, save_path, MAX_PATH, CNF, LoadedConfigPath);
 							free(tmpsetting);
 							saveConfigToPath(mainMsg, CNF, save_path);
+							swapKeys = setting->swapKeys;
 							break;
 						}
 					} else if (s == CONFIG_MAIN_CANCEL)

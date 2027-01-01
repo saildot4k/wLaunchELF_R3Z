@@ -30,6 +30,7 @@
 #include "hdd.h"
 #include "hdd_fio.h"
 #include "hdd_blkio.h"
+#include "../../include/hdd_system_passwords.h"
 
 hdd_file_slot_t *hddFileSlots;
 int fioSema;
@@ -40,8 +41,30 @@ extern apa_device_t hddDevices[];
 
 #ifdef APA_FORMAT_MAKE_PARTITIONS
 // TODO: For DVRP firmware 48-bit, __xdata and __xcontents partitions are created
-static const char *formatPartList[] = {
-    "__net", "__system", "__sysconf", "__common", NULL};
+// Use the official system partition defaults for newly formatted disks.
+static const struct {
+    char id[APA_IDMAX];
+    /* Only these source strings need a terminator. APA fields stay eight bytes. */
+    char rpwd[APA_PASSMAX + 1], fpwd[APA_PASSMAX + 1];
+} formatPartList[] = {
+    [HDD_PW_NET]    = {"__net", "iBJ9F9Yq", "Qfk5j1EZ"},
+    [HDD_PW_SYSTEM] = {"__system", "k0StM1aI", "U1tHk8Yn"},
+    {"__sysconf", {0}, {0}},
+    {"__common", {0}, {0}}
+};
+
+static void systemPartitionParams(apa_params_t *params, unsigned index)
+{
+    memcpy(params->id, formatPartList[index].id, APA_IDMAX);
+    if (index < HDD_PW_COUNT) {
+        apaEncryptPassword(params->id, params->rpwd, formatPartList[index].rpwd);
+        apaEncryptPassword(params->id, params->fpwd, formatPartList[index].fpwd);
+    } else {
+        /* The format loop reuses params for the remaining partitions. */
+        memset(params->rpwd, 0, APA_PASSMAX);
+        memset(params->fpwd, 0, APA_PASSMAX);
+    }
+}
 #endif
 
 #ifndef APA_8MB_PARTITION_SIZE
@@ -313,7 +336,7 @@ int hddFormat(iomanX_iop_file_t *f, const char *dev, const char *blockdev, void 
     u32 i;
 #ifdef APA_FORMAT_MAKE_PARTITIONS
     apa_params_t params;
-    u32 emptyBlocks[32];
+    u32 emptyBlocks[32], last = 0;
 #endif
 
 	(void)dev;
@@ -331,6 +354,7 @@ int hddFormat(iomanX_iop_file_t *f, const char *dev, const char *blockdev, void 
 
     // clear all errors on hdd
     clink = apaCacheAlloc();
+    if (!clink) return -ENOMEM;
     memset(clink->header, 0, sizeof(apa_header_t));
     if (blkIoDmaTransfer(f->unit, clink->header, APA_SECTOR_SECTOR_ERROR, 1, BLKIO_DIR_WRITE)) {
         apaCacheFree(clink);
@@ -343,9 +367,11 @@ int hddFormat(iomanX_iop_file_t *f, const char *dev, const char *blockdev, void 
     // clear apa headers
     // TODO: Why does DVRP firmware start clearing at 1024 * 4104 when not 48-bit?
     // TODO: DVRP firmware 48-bit clears offset_24+0x2000, offset_24+0x42000, offset_24+0x242000
-    for (i = 1024 * 8; i < hddDevices[f->unit].totalLBA; i += (1024 * 256)) {
-        blkIoDmaTransfer(f->unit, clink->header, i, sizeof(apa_header_t) / 512,
-                             BLKIO_DIR_WRITE);
+    for (u64 lba = 1024 * 8; lba + 2 <= hddDevices[f->unit].totalLBA; lba += 1024 * 256) {
+        if (blkIoDmaTransfer(f->unit, clink->header, (u32)lba, 2, BLKIO_DIR_WRITE)) {
+            apaCacheFree(clink);
+            return -EIO;
+        }
     }
     apaCacheFree(clink);
     if ((rv = apaJournalReset(f->unit)) != 0)
@@ -390,11 +416,14 @@ int hddFormat(iomanX_iop_file_t *f, const char *dev, const char *blockdev, void 
 
         header->checksum = apaCheckSum(header, 1);
         clink->flags |= APA_CACHE_FLAG_DIRTY;
-        apaCacheFlushDirty(clink);
-        blkIoFlushCache(f->unit);
+        rv = apaCacheTransfer(clink, APA_IO_MODE_WRITE);
         apaCacheFree(clink);
+        if (rv || blkIoFlushCache(f->unit))
+            return -EIO;
         hddDevices[f->unit].status = 0;
         hddDevices[f->unit].format = APA_MBR_VERSION;
+    } else {
+        return rv < 0 ? rv : -EIO;
     }
     // TODO: DVRP firmware 48-bit creates __extend partition at offset_24_bit, with same params as __mbr except content is empty
 #ifdef APA_FORMAT_MAKE_PARTITIONS
@@ -406,11 +435,11 @@ int hddFormat(iomanX_iop_file_t *f, const char *dev, const char *blockdev, void 
     // TODO: For DVRP firmware 48-bit, __xdata is created with size 1024 * 2048
     // TODO: For DVRP firmware 48-bit, __xcontents is created with size (offset_48_bit - offset_24_bit) - 0x240000 & 0xfffff7ff
     // add __net, __system....
-    for (i = 0; formatPartList[i]; i++) {
-        memset(params.id, 0, APA_IDMAX);
-        strcpy(params.id, formatPartList[i]);
-        if (!(clink = hddAddPartitionHere(f->unit, &params, emptyBlocks, i ? clink->sector : 0, &rv)))
-            return rv;
+    for (i = 0; i < sizeof(formatPartList) / sizeof(formatPartList[0]); i++) {
+        systemPartitionParams(&params, i);
+        if (!(clink = hddAddPartitionHere(f->unit, &params, emptyBlocks, last, &rv)))
+            return rv < 0 ? rv : -EIO;
+        last = clink->sector;
         apaCacheFree(clink);
 
         params.size <<= 1;
@@ -531,21 +560,23 @@ static int apaRemove(s32 device, const char *id, const char *fpwd)
 static int apaRename(s32 device, const char *oldId, const char *newId)
 {
     apa_cache_t *clink;
-    int i, rv;
+    int i, rv = 0;
 
+    /* Both IDs have already been validated and padded to APA_IDMAX bytes. */
+    if (!memcmp(oldId, newId, APA_IDMAX)) return 0;
     // look to see if can make(newname) or not...
     if ((clink = apaFindPartition(device, newId, &rv)) != NULL) {
         apaCacheFree(clink);
-        SignalSema(fioSema);
         return -EEXIST; // File exists
     }
+
+    if (rv != -ENOENT) return rv < 0 ? rv : -EIO;
 
     // look to see if open(oldname)
     for (i = 0; i < apaMaxOpen; i++) {
         if (hddFileSlots[i].f != NULL) {
             if (hddFileSlots[i].device == (u32)device &&
                 memcmp(hddFileSlots[i].id, oldId, APA_IDMAX) == 0) {
-                SignalSema(fioSema);
                 return -EBUSY;
             }
         }
@@ -553,19 +584,18 @@ static int apaRename(s32 device, const char *oldId, const char *newId)
 
     // Do not allow system partitions (__*) to be renamed.
 #ifndef APA_ALLOW_REMOVE_PARTITION_WITH_LEADING_UNDERSCORE
-    if (oldId[0] == '_' && oldId[1] == '_')
+    if ((oldId[0] == '_' && oldId[1] == '_') || (newId[0] == '_' && newId[1] == '_'))
         return -EACCES;
 #endif
 
     // find :)
+    rv = 0;
     if ((clink = apaFindPartition(device, oldId, &rv)) == NULL) {
-        SignalSema(fioSema);
-        return rv;
+        return rv < 0 ? rv : -EIO;
     }
 
     // do the renaming :) note: subs have no names!!
-    memset(clink->header->id, 0, APA_IDMAX);
-    strncpy(clink->header->id, newId, APA_IDMAX - 1);
+    memcpy(clink->header->id, newId, APA_IDMAX);
 
     // touch creation time
     apaGetTime(&clink->header->created);
@@ -573,10 +603,10 @@ static int apaRename(s32 device, const char *oldId, const char *newId)
 
     clink->flags |= APA_CACHE_FLAG_DIRTY;
 
-    apaCacheFlushAllDirty(device);
+    rv = apaCacheFlushAllDirty(device);
     apaCacheFree(clink);
 
-    return 0;
+    return rv;
 }
 
 int hddRemove(iomanX_iop_file_t *f, const char *name)
@@ -794,6 +824,8 @@ int hddDread(iomanX_iop_file_t *f, iox_dirent_t *dirent)
             rv = strlen(dirent->name);
         }
         fioGetStatFiller(clink, &dirent->stat);
+        if (clink->header->next && clink->header->next <= clink->sector)
+            rv = -EIO; // A cyclic directory would stall the pre-format scan.
         if (clink->header->next == 0)
             fileSlot->parts[0].start = -1; // mark end
         else
@@ -806,14 +838,32 @@ int hddDread(iomanX_iop_file_t *f, iox_dirent_t *dirent)
 
 /*  Originally, SONY provided no function for renaming partitions.
     Syntax: rename <Old ID> <New ID>*/
+static int renameId(const char *name, char id[APA_IDMAX])
+{
+    unsigned length = 0;
+    if (!name) return -EINVAL;
+    while (length <= APA_IDMAX && name[length]) {
+        unsigned char c = name[length++];
+        if (c < 32 || c == 127 || c == ',' || c == '/' || c == '\\' || c == ':') return -EINVAL;
+    }
+    if (!length) return -EINVAL;
+    if (length > APA_IDMAX) return -ENAMETOOLONG;
+    if (!strcmp(name, ".") || !strcmp(name, "..")) return -EINVAL;
+    memset(id, 0, APA_IDMAX);
+    memcpy(id, name, length);
+    return 0;
+}
+
 int hddReName(iomanX_iop_file_t *f, const char *oldname, const char *newname)
 {
-    int rv;
-
+    char oldId[APA_IDMAX], newId[APA_IDMAX];
+    int rv = renameId(oldname, oldId);
+    if (rv < 0) return rv;
+    rv = renameId(newname, newId);
+    if (rv < 0) return rv;
     WaitSema(fioSema);
-    rv = apaRename(f->unit, oldname, newname);
+    rv = apaRename(f->unit, oldId, newId);
     SignalSema(fioSema);
-
     return rv;
 }
 
@@ -1049,6 +1099,87 @@ static int devctlSetOsdMBR(s32 device, hddSetOsdMBR_t *mbrInfo)
     return rv;
 }
 
+#ifdef APA_FORMAT_MAKE_PARTITIONS
+/* Under fioSema, validate both scanned headers before changing either.
+ * Avoid apaFindPartition, which can repair links during a lookup. */
+static int devctlSystemPasswords(s32 device, const HddSystemPasswords *request, unsigned arglen)
+{
+    static const char blank[APA_PASSMAX];
+    apa_cache_t *entries[HDD_PW_COUNT] = {NULL}, *scratch;
+    apa_params_t defaults[HDD_PW_COUNT];
+    unsigned i, missing = 0;
+    int rv = 0;
+
+    if (device != 0 || hddDevices[device].status != 0) return -ENODEV;
+    if (!request || arglen != sizeof(*request)) return -EINVAL;
+    scratch = apaCacheAlloc();
+    if (!scratch) return -ENOMEM;
+    for (i = 0; i < HDD_PW_COUNT; i++) {
+        u32 sector = request->sector[i];
+        apa_header_t *header;
+        int slot;
+        rv = -EINVAL;
+        if (!sector || sector >= hddDevices[device].totalLBA ||
+            hddDevices[device].totalLBA - sector < 2) goto out;
+        /* Check the on-disk checksum before asking the cache for the header. */
+        rv = apaReadHeader(device, scratch->header, sector);
+        if (rv < 0) goto out;
+        entries[i] = apaCacheGetHeader(device, sector, APA_IO_MODE_READ, &rv);
+        if (!entries[i]) goto out;
+        header = entries[i]->header;
+        systemPartitionParams(&defaults[i], i);
+        rv = -EBUSY;
+        if (entries[i]->flags & APA_CACHE_FLAG_DIRTY) goto out;
+        if (request->repair) {
+            for (slot = 0; slot < apaMaxOpen; slot++)
+                if (hddFileSlots[slot].f && hddFileSlots[slot].device == (u32)device &&
+                    !memcmp(hddFileSlots[slot].id, defaults[i].id, APA_IDMAX)) goto out;
+        }
+        rv = -ESTALE;
+        if (header->start != sector || !header->length ||
+            header->length > hddDevices[device].totalLBA - sector ||
+            header->type != APA_TYPE_PFS || (header->flags & APA_FLAG_SUB) ||
+            memcmp(header->id, defaults[i].id, APA_IDMAX)) goto out;
+        if (memcmp(header, scratch->header, sizeof(*header))) goto out;
+
+        if (!memcmp(header->rpwd, defaults[i].rpwd, APA_PASSMAX) &&
+            !memcmp(header->fpwd, defaults[i].fpwd, APA_PASSMAX)) continue;
+        rv = -EEXIST;
+        if (memcmp(header->rpwd, blank, APA_PASSMAX) || memcmp(header->fpwd, blank, APA_PASSMAX)) goto out;
+        missing |= 1u << i;
+    }
+    rv = (int)missing;
+    if (!request->repair) goto out;
+    rv = -ESTALE;
+    if (request->repair != missing) goto out;
+    for (i = 0; i < HDD_PW_COUNT; i++) {
+        apa_header_t *header = entries[i]->header;
+        if (!(missing & (1u << i))) continue;
+        memcpy(header->rpwd, defaults[i].rpwd, APA_PASSMAX);
+        memcpy(header->fpwd, defaults[i].fpwd, APA_PASSMAX);
+        entries[i]->flags |= APA_CACHE_FLAG_DIRTY;
+    }
+    rv = apaCacheFlushAllDirty(device);
+    if (rv < 0) {
+        apaCacheProtectJournal();
+        rv = -EINPROGRESS;
+        goto out;
+    }
+    for (i = 0; i < HDD_PW_COUNT; i++) {
+        if (apaReadHeader(device, scratch->header, request->sector[i]) < 0 ||
+            memcmp(scratch->header, entries[i]->header, sizeof(apa_header_t))) {
+            rv = -EIO;
+            break;
+        }
+    }
+out:
+    for (i = 0; i < HDD_PW_COUNT; i++)
+        if (entries[i]) apaCacheFree(entries[i]);
+    apaCacheFree(scratch);
+    return rv;
+}
+#endif
+
 int hddDevctl(iomanX_iop_file_t *f, const char *devname, int cmd, void *arg,
               unsigned int arglen, void *bufp, unsigned int buflen)
 {
@@ -1120,6 +1251,12 @@ int hddDevctl(iomanX_iop_file_t *f, const char *devname, int cmd, void *arg,
         case HDIOC_GETTIME:
             rv = apaGetTime((apa_ps2time_t *)bufp);
             break;
+
+#ifdef APA_FORMAT_MAKE_PARTITIONS
+        case HDD_DEVCTL_SYSTEM_PASSWORDS:
+            rv = devctlSystemPasswords(f->unit, arg, arglen);
+            break;
+#endif
 
         case HDIOC_SETOSDMBR:
             rv = devctlSetOsdMBR(f->unit, (hddSetOsdMBR_t *)arg);

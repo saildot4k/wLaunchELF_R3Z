@@ -3,12 +3,12 @@
 //--------------------------------------------------------------
 #include "launchelf.h"
 #include "init.h"
+#include "gui_hdd0_format.h"
 #include <elf.h>
 #ifdef XFROM
 #include <libsecr.h>
 #endif
 
-#define MAX_PATH 1025
 #define MBR_PAYLOAD_LOAD_ADDR 0x01000000
 
 extern u8 loader_elf[];
@@ -345,16 +345,6 @@ static int parseUsbMassPathUnit(const char *path, const char *prefix, int prefix
 	return 0;
 }
 
-static int isHddPartyPath(const char *path)
-{
-	return (path != NULL && !strncmp(path, "hdd", 3) && path[3] >= '0' && path[3] <= '9' && path[4] == ':');
-}
-
-static int isHddBrowserPath(const char *path)
-{
-	return (isHddPartyPath(path) && path[5] == '/');
-}
-
 static int isExplicitHddHandoffPath(const char *path)
 {
 	return (path != NULL && (isHddBrowserPath(path) || !strncmp(path, "uLE:", 4)));
@@ -440,19 +430,18 @@ int checkELFheader(char *path)
 	if (path == NULL || path[0] == '\0')
 		return -1;
 
-	strcpy(fullpath, path);
-	if (!strncmp(fullpath, "cdfs", 4))
+	if (!strncmp(path, "cdfs", 4))
 		loadCdModules();
 #ifdef MMCE
-	if (!strncmp(fullpath, "mmce", 4))
+	if (!strncmp(path, "mmce", 4))
 		loadMmceModules();
 #endif
 #ifdef MX4SIO
-	if (!strncmp(fullpath, "mx4sio", 6) && !mx4sio_driver_running && !loadMx4sioModules())
-		goto error;
+	if (!strncmp(path, "mx4sio", 6) && !mx4sio_driver_running && !loadMx4sioModules())
+		return -1;
 #endif
 #ifdef EXFAT
-	if (!strncmp(fullpath, "ata", 3))
+	if (!strncmp(path, "ata", 3))
 		loadAtaModules();
 #endif
 
@@ -472,8 +461,9 @@ int checkELFheader(char *path)
 	}
 
 	/* 3) Try generic fixed path (includes HDD partition mount/translation). */
+	fullpath[0] = '\0';
 	ret = genFixPath(path, fullpath);
-	if ((ret >= -99) && strcmp(fullpath, path)) {
+	if (ret >= -99 && fullpath[0] && strcmp(fullpath, path)) {
 		kind = tryCheckExecPath(fullpath, &opened_any);
 		if (kind > 0)
 			return kind;
@@ -502,8 +492,7 @@ int checkELFheader(char *path)
 			return fallback_kind;
 	}
 
-error:
-	return -1;  //return -1 for failed check
+	return -1;
 }
 //------------------------------
 //End of func:  int checkELFheader(const char *path)
@@ -767,12 +756,11 @@ int PrepareMbrLaunchPayload(const char *path, char *mem_arg, size_t mem_arg_size
 void RunLoaderElfWithArg0(char *filename, char *party, const char *selected_path,
                           const char *arg0_path, int exec_kind, int reboot_iop_elf_load)
 {
-	char *argv[ELFLOAD_MAX_ARGC], bootpath[256];
-	static char exec_target[MAX_PATH];
+	char *argv[ELFLOAD_MAX_ARGC];
+	const char *pfs_path = NULL;
 	static char exec_arg0[MAX_PATH];
 	static char explicit_arg0[MAX_PATH];
 	static char loader_arg[12];
-	const char *normalized_path = NULL;
 	const char *handoff_path = NULL;
 	int argc;
 	int cleanup_hdd_launch;
@@ -781,22 +769,20 @@ void RunLoaderElfWithArg0(char *filename, char *party, const char *selected_path
 	char dvr_pfs_name[10] = "dvr_pfs0:";
 #endif
 
-	if (selected_path != NULL && selected_path[0] != '\0')
-		normalized_path = normalizeExecArg0Path(selected_path, exec_arg0, sizeof(exec_arg0));
 	if (arg0_path != NULL && arg0_path[0] != '\0') {
 		snprintf(explicit_arg0, sizeof(explicit_arg0), "%s", arg0_path);
 		handoff_path = explicit_arg0;
-	} else
-		handoff_path = normalized_path;
-	snprintf(exec_target, sizeof(exec_target), "%s", filename);
+	} else if (selected_path != NULL && selected_path[0] != '\0')
+		handoff_path = normalizeExecArg0Path(selected_path, exec_arg0, sizeof(exec_arg0));
+
+	/* -la=A skips the loader target. Only the app's argv[0] uses compatibility
+	 * aliases, since massN: can refer to a different BDM volume than usbN:. */
+	argv[0] = filename;
 	cleanup_hdd_launch = isHddPartyPath(party);
-	if (exec_kind == 1 && normalized_path != NULL && !strncmp(normalized_path, "mass", 4))
-		snprintf(exec_target, sizeof(exec_target), "%s", normalized_path);
 	DPRINTF("RunLoaderElf: exec_kind=%d reboot_iop=%d target='%s' handoff='%s' party='%s'\n",
 	        exec_kind, reboot_iop_elf_load, filename,
 	        (handoff_path != NULL) ? handoff_path : "",
 	        (party != NULL) ? party : "");
-	DPRINTF("RunLoaderElf: loader target='%s'\n", exec_target);
 #ifdef DVRP
 	dvr_pfs_ix = (party != NULL) ? getDVRPPartyMountIndex(party) : -1;
 	if (dvr_pfs_ix >= 0)
@@ -811,19 +797,8 @@ void RunLoaderElfWithArg0(char *filename, char *party, const char *selected_path
 				return;  //If it still fails, we have to give up...
 		}
 
-		//If a path to a file on PFS is specified, change it to the standard format.
-		//hddN:partition:pfs:path/to/file
-		if (strncmp(filename, "pfs0:", 5) == 0) {
-			sprintf(bootpath, "%s:pfs:%s", party, &filename[5]);
-		} else {
-			sprintf(bootpath, "%s:%s", party, filename);
-		}
-
-		argv[0] = exec_target;
-		if (isExplicitHddHandoffPath(handoff_path))
-			argv[1] = (char *)handoff_path;
-		else
-			argv[1] = bootpath;
+		if (!isExplicitHddHandoffPath(handoff_path))
+			pfs_path = filename + 5;
 #ifdef DVRP
 	} else if (dvr_pfs_ix >= 0 && !strncmp(filename, dvr_pfs_name, 9)) {
 		if (0 > fileXioMount(dvr_pfs_name, party, FIO_MT_RDONLY)) {
@@ -833,23 +808,20 @@ void RunLoaderElfWithArg0(char *filename, char *party, const char *selected_path
 				return;  //If it still fails, we have to give up...
 		}
 
-		//If a path to a file on PFS is specified, change it to the standard format.
-		//dvr_hdd0:partition:pfs:path/to/file
-		if (strncmp(filename, dvr_pfs_name, 9) == 0) {
-			sprintf(bootpath, "%s:pfs:%s", party, &filename[9]);
-		} else {
-			sprintf(bootpath, "%s:%s", party, filename);
-		}
-		argv[0] = exec_target;
-		if ((handoff_path != NULL) && !strncmp(handoff_path, "dvr_hdd0:/", 10))
-			argv[1] = (char *)handoff_path;
-		else
-			argv[1] = bootpath;
+		if (arg0_path == NULL || strncmp(arg0_path, "dvr_hdd0:/", 10))
+			pfs_path = filename + 9;
 #endif
-	} else {
-		argv[0] = exec_target;
-		argv[1] = (char *)((handoff_path != NULL) ? handoff_path : filename);
 	}
+
+	// Keep the mounted path as the load target. The app receives
+	// device:partition:pfs:/path even when selected in the browser.
+	if (pfs_path != NULL) {
+		int len = snprintf(exec_arg0, sizeof(exec_arg0), "%s:pfs:%s", party, pfs_path);
+		if (len < 0 || (size_t)len >= sizeof(exec_arg0))
+			return;
+		handoff_path = exec_arg0;
+	}
+	argv[1] = (char *)((handoff_path != NULL) ? handoff_path : filename);
 
 	(void)exec_kind;
 	argc = ELFLOAD_BASE_ARGC - 1;

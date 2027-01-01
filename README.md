@@ -18,6 +18,10 @@ wLaunchELF, formerly known as uLaunchELF, also known as wLE or uLE (abbreviated)
 
 Drivers load on demand for maximum compatibility and initial boot speed.
 
+UDPFS uses a [source-built SMAP driver](iop/udpfs_smap/ORIGIN.md) that preserves the final byte of odd-length network reads.
+
+In **Network Settings**, Save writes `IPCONFIG.DAT` and applies the changes immediately. Return or Triangle applies edits for the current session only. If a running network driver needs new settings, wLE-R3Z resets the IOP and restarts networking. This interrupts active transfers and unmounts partitions and virtual memory cards. UDPFS uses only the IP address. The optional Ethernet stack also uses the netmask and gateway.
+
 [^1]: MMCE and MX4SIO will incure an IOP reboot as the 2 are incompatible.
 
 [^2]: Dual HDD/ATA support is built in for future development.
@@ -35,13 +39,17 @@ Drivers load on demand for maximum compatibility and initial boot speed.
 - All config options exposed in gui
 - HDD/ATA drives hidden for deckard ps2 (SCPH-75K+)
 - Xfrom/dvr_hdd0 hidden from non-PSX consoles
+- On PSX DESR consoles, press Power on the front panel or remote to shut down from wLE-R3Z, even when booted from a memory card or USB. The top status line shows **Powering off...** before storage shuts down.
+- Both R3Z builds support the built-in PSX DESR infrared receiver in remote modes 1, 2 and 3. Enter confirms and Return cancels. Cross/Back and Circle follow the controller's Pad mapping setting. View acts as Square and Option acts as Triangle.
 - Dual hdd support
 - multi-usb support
 - HDD Manager can inject APA partition headers
 - View/edit APA partiion header `system.cnf`
 - All drivers besides core lazy loading for faster boot and support of all devices.
-- Create and Extract PSU options so user knows what will happen
+- [PS1/PS2 save imports and backups](docs/save-formats.md), including PSU, PSV, MAX, CBS, XPS/SPS and PS1 save formats
+- Browse and edit PS1 virtual cards for Ember, POPStarter, PS3, PSP/Vita and emulators
 - Extra file extensions for Text Editor ShortCuts
+- [Sort by type](<docs/FileBrowser sort+display modes.txt>): press Cross in the L1 menu to group folders, executables, text files and other files.
 - Timestamp manipulation feature to fix the date of any memory card folder containing any icon-based exploit _(\*tuna)_
 - Launch KELFs (encrypted elfs)
 - [LaunchELF with Args](#launchelf-with-args)
@@ -52,9 +60,45 @@ Drivers load on demand for maximum compatibility and initial boot speed.
   - Sort order: Manual, A-Z, Z-A, SAS Timestamps (should ignore game saves)
 
 
+### FTP Server
+
+Open **File Browser → MISC → FTP Server**. Connect to the displayed IP address on port **21** with an anonymous FTP login. Use a trusted LAN. Anyone who can reach the server can read, change or delete files on the exported devices, including PSX flash.
+
+The panel shows the number of connected PCs, active transfers, bytes transferred in KB and the three most recent commands in console time. Login commands are omitted. Press **Cancel** to close connections, release mounted partitions and return to wLE-R3Z. Cancel follows the Circle/Cross swap setting. Stopping during an upload can leave a partial file.
+
+FTP takes exclusive control until it stops. The browser, launches, HDD tools and background memory-card polling are paused. The IOP resets on entry and exit. UDPFS, HOST, NetFS and UDP debug output are unavailable during FTP. MMCE, MX4SIO, virtual cards and raw device aliases are excluded. The configured Cancel button and power controls remain available.
+
+| FTP path | Availability |
+| --- | --- |
+| `/mc0/`, `/mc1/`, `/usb0/`, `/usb1/` | Available memory cards and USB filesystems |
+| `/hdd0/<partition>/`, `/hdd1/<partition>/` | Existing PFS partitions on supported consoles |
+| `/ata0/`, `/ata1/` | Mounted FAT/exFAT filesystems on supported consoles |
+| `/xfrom0/`, `/dvr_hdd0/__xcontents/`, `/dvr_hdd0/__xdata/` | PSX DESR only, when the corresponding drivers are available |
+
+The HDD roots only list partitions. Upload to a path such as `/hdd0/__common/file.elf`. FTP cannot create or overwrite a partition. The console ROM check applies even when the browser is set to show all devices.
+
+The FTP service and status protocol are adapted from [R3LaunchELF](https://github.com/saildot4k/R3LaunchELF/tree/b0e683efd9f6a18708b2c9152dd4e251125f8c1e/iop/oldlibs/ps2ftpd). FTP loads NetMan, SMAP, PS2IP-NM and PS2FTPD in that order. PS2FTPD reads and writes devices directly on the IOP with a shared 32 KiB buffer. The file browser's 1 MiB copy buffer lives on the EE and is separate from FTP.
+
+The FTP-only USB host, physical memory-card, ATA and HDD modules in `iop/__precompiled/ftp_*.irx` come from [R3LaunchELF's driver sources](https://github.com/saildot4k/R3LaunchELF/tree/b0e683efd9f6a18708b2c9152dd4e251125f8c1e/iop). Normal builds use the included modules. To regenerate them with the PS2 toolchain, run `sh scripts/rebuild-ftp-drivers.sh /path/to/R3LaunchELF` with a local checkout containing the pinned revision.
+
+### ELF launch IOP reset override
+
+When launching an ELF, tap Confirm to use your configured **Reboot IOP when loading ELF** choice. Hold Confirm for two seconds to use the opposite choice for that launch. Confirm follows the Circle/Cross button setting. A short press launches when you release the button; a long press launches after two seconds. The saved setting stays the same.
+
 ### Neutrino ISO launch options
 
-Selecting an ISO opens a launch-options screen with game compatibility toggles, Video Mode and Video Compatibility selectors, Debug Colors, and PS2 Logo. Use Left/Right to cycle the two video settings, then choose Run or Cancel. Choices reset each time and are never saved.
+Selecting an ISO opens a launch-options screen with game compatibility toggles, Video Mode and Video Compatibility selectors, Debug Colors, and PS2 Logo. Use Left/Right or Confirm to cycle selectors, then choose Run or Cancel. Choices reset each time and are never saved.
+
+For ISO paths starting with `ata`, `udpbd`, or `udpfs`, the **DEV9** selector controls which hardware the game can use.
+
+| Setting | Effect |
+| --- | --- |
+| Auto | Omits `-dev9` so Neutrino can apply its defaults and per-game settings. |
+| Hide | `-dev9=hide` hides the network adapter and internal HDD from the game. |
+| Share | `-dev9=share` lets the game use the hardware Neutrino leaves free. |
+| Online | `-dev9=online` lets the game share Neutrino's network connection. This is experimental and behaves like Share when Neutrino uses only the HDD. |
+
+On PSX DVR, the launcher passes ISOs in `__xcontents` and `__xdata` to Neutrino as `dvr_pfs0:` and `dvr_pfs1:` respectively. Neutrino always shares DEV9 on DVR, so the selector is hidden.
 
 Configure the Neutrino ELF path in Startup Settings. Supported compatibility modes are 0, 2, 3, 5, and 7; mode 1 is Neutrino's dummy entry and is omitted. The available arguments follow [Neutrino's usage documentation](https://github.com/ps2max32/neutrino#usage-instructions).
 
@@ -66,7 +110,8 @@ MMCE builds also send a valid serial such as `SLUS_123.45` to responding MMCE de
 
 <details>
 
-In FileBrowser, select a TextEditor-supported file, press `R1`, then choose `LaunchELF with Args`.
+In FileBrowser, select a file type that opens automatically in TextEditor, press `R1`, then choose `LaunchELF with Args`.
+For other file types, the action uses Color 2/Frames and cannot be selected.
 wLaunchELF parses the file immediately, caches the args in memory, and leaves you in FileBrowser to select the target `ELF`.
 
 The same action is available from TextEditor's `R1` menu for the active opened file.
@@ -89,6 +134,35 @@ Line endings are stripped; other characters on the line are preserved.
 The target receives the normal selected/handoff path as `argv[0]`, followed by the cached line arguments.
 
 </details>
+
+### HDD formatting
+
+**HDD Status** shows the detected format. Press **L1** to see the driver status and the filesystems present on an APA-Jail drive. A standalone exFAT drive shows as formatted even when the APA driver reports `NO APA`. Browse its files under `ata0:/`.
+
+When HDD Manager opens, it checks the APA system partitions and the console HDD boot setting. The R1 menu dims actions that are unnecessary or unavailable. **Repair APA passwords** restores missing password pairs on `__net` and `__system` without reformatting. It leaves custom or partially set passwords untouched. **Enable HDD boot flag** enables and verifies HDD boot on a standard PS2. Both actions require confirmation.
+
+HDD Manager counts free APA space in 8 MiB units. **R1 → Create** offers 8 MiB, then 128 MiB, 256 MiB and larger sizes in 128 MiB steps. With 8 to 127 MiB free, only the 8 MiB option is available. The same choices apply when creating missing partitions during APA header injection.
+
+Open **HDD Manager → R1 → Format HDD**. Back up the drive first and unmount any virtual memory cards. Review the summary and confirm again to start. Both prompts default to Cancel. Keep power connected until the operation finishes.
+
+On a standard PS2, formatting erases **all data on hdd0**. The available layouts are
+
+- **APA** creates the standard PS2 partitions and uses the rest of the drive for APA.
+- **exFAT** creates one exFAT volume with 32 KiB clusters.
+- **APA-Jail A2** creates the PS2 system partitions, extra APA space in 128 MiB steps, a 32 MiB ext2 RECOVERY volume and an exFAT volume. The extra space defaults to zero. Reserve some if you plan to add APA partitions. RECOVERY contains a snapshot from format time. Later changes require a new backup.
+
+APA and APA-Jail set the standard partition passwords for `__mbr`, `__net` and `__system`. After a successful format, the app enables HDD boot on the console if needed and verifies the setting. If verification fails, the disk is still formatted. You must install boot software separately.
+
+The exFAT layouts require an exFAT build. Formatting requires IOP resets.
+
+On a **PSX DESR**, both options erase **all DVR recordings and data**. After choosing a partition layout, select the PS2 area size on the next screen. Left and Right change it by 1 GB, Down and Up or L1 and R1 by 10 GB, and L2 and R2 by 100 GB. The initial selection is 40 GB within the permitted range. Confirm the size to review the changes. The app queries DVRP for LBA48 support and uses the LBA28 limit if the command is unavailable.
+
+- **Keep default partitions** preserves partitions through `__common` and reserved `__` partitions. It deletes later user partitions. This option requires a compatible layout.
+- **Erase entire HDD** recreates the default PS2 partitions. You may need to reinstall the XMB.
+
+The formatter writes the restore flag to internal flash for XMB 2.x and returns to the PSX system menu. APA-Jail is unavailable on PSX.
+
+Adapted from [R3LaunchELF](https://github.com/saildot4k/R3LaunchELF/tree/b0e683efd9f6a18708b2c9152dd4e251125f8c1e) and pcm720's [psxrepart](https://github.com/pcm720/psxrepart) ([AFL-3.0](licenses/psxrepart-LICENSE.txt)).
 
 ### HDD APA header injection
 
@@ -296,6 +370,8 @@ MG_CHALLENGE_IV=11569b681f98ebe5c9fab2cf670ee97e380a94ee9d85e69d99aa32d6ab2471b7
 </details>
 
 ### Build shortcuts
+
+Release builds use `-Os -flto` for the main EE executable. The embedded loader and IOP modules keep their own build flags. Use `make rebuild EE_OPTFLAGS=-O2` to compare with the previous optimization level. Clean the variant object directories with `make clean-ds34-variants` when switching flags for the shortcuts below.
 
 - `make all-ds34-off` builds a dedicated ELF without DS34 support.
 - `make all-ds34-on` builds a dedicated ELF with DS34 support.

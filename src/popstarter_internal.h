@@ -3,7 +3,7 @@
 
 #include <stddef.h>
 
-#include "launchelf.h"
+#include "gui_hdd0_format.h"
 
 enum POPSTARTER_RESULT {
 	POPSTARTER_OK = 1,
@@ -38,13 +38,11 @@ typedef struct
 void initPopstarterCandidates(POPSTARTER_CANDIDATE_LIST *candidates);
 int addPopstarterCandidate(POPSTARTER_CANDIDATE_LIST *candidates, const char *path);
 
-int isHddDevicePath(const char *path);
 int splitHddPfsPath(const char *path, char *hdd_device, size_t hdd_device_size,
                     char *partition, size_t partition_size, const char **subpath);
 int isHddPfsPath(const char *path);
 int splitPopstarterHddLaunchPath(const char *path, char *hdd_device, size_t hdd_device_size,
                                  char *partition, size_t partition_size, const char **subpath);
-int isHddPartyPath(const char *party);
 int prefixCaseCmp(const char *value, const char *prefix, size_t prefix_len);
 int prepareLaunch(const char *path, char *arg, size_t arg_size, POPSTARTER_CANDIDATE_LIST *candidates);
 

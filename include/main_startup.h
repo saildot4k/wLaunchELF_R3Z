@@ -14,10 +14,12 @@ enum BOOT_DEVICE {
 	BOOT_DEVICE_ATA,
 	BOOT_DEVICE_HDD,
 	BOOT_DEVICE_XFROM,
+	BOOT_DEVICE_DVRP,
 
 	BOOT_DEV_UNKNOWN = -1
 };
 
+void normalizeXfromPath(char *path, size_t capacity);
 enum BOOT_DEVICE prepareBootDeviceAndPath(const char *arg0, char *boot_path, size_t boot_path_len);
 void bringUpBootDeviceStack(enum BOOT_DEVICE boot_device);
 void initializeBootDisplayDefaults(void);

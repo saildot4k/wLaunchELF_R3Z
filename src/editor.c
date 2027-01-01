@@ -81,7 +81,7 @@ static int editorRememberPathDir(const char *path)
 		dir_len = (size_t)(colon - path) + 1;
 	else
 		return 0;
-	if (dir_len >= MAX_NAME)
+	if (dir_len >= sizeof(LastDir))
 		return 0;
 
 	memcpy(LastDir, path, dir_len);

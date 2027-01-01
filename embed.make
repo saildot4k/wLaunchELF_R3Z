@@ -628,7 +628,7 @@ $(MMCEMAN_AUTOGEN): $(MMCEMAN_LOCAL_SOURCES) | iop/__generated
 $(EE_ASM_DIR)vmcman_irx.c: $(VMCMAN_SOURCE) scripts/bin2c-fallback.sh | $(EE_ASM_DIR)
 	sh scripts/bin2c-fallback.sh $< $@ vmcman_irx
 
-$(EE_OBJS_DIR)vmcman_irx.o: $(EE_ASM_DIR)vmcman_irx.c | $(EE_OBJS_DIR)
+$(EE_OBJS_DIR)vmcman_irx.o: $(EE_ASM_DIR)vmcman_irx.c Makefile | $(EE_OBJS_DIR)
 	@echo -e "\033[1m CC  - $@\033[0m"
 	$(EE_CC) $(EE_CFLAGS) $(EE_INCS) -c $< -o $@
 
@@ -643,6 +643,26 @@ $(LOCAL_DEV9_POWEROFF_IRX): $(DEV9_POWEROFF_DEPS)
 
 $(EE_ASM_DIR)dev9_poweroff_irx.s: $(LOCAL_DEV9_POWEROFF_IRX) | $(EE_ASM_DIR)
 	$(BIN2S) $< $@ dev9_poweroff_irx
+
+ifneq ($(filter 1,$(ETH) $(UDPFS)),)
+# FTP uses a matching NetMan stack from one SDK. The optional HOST/NetFS
+# build still uses its direct PS2IP/SMAP pair outside the FTP session.
+$(EE_ASM_DIR)netman_irx.s: $(PS2SDK)/iop/irx/netman.irx | $(EE_ASM_DIR)
+	$(BIN2S) $< $@ netman_irx
+
+$(EE_ASM_DIR)smap_netman_irx.s: $(PS2SDK)/iop/irx/smap.irx | $(EE_ASM_DIR)
+	$(BIN2S) $< $@ smap_netman_irx
+
+$(EE_ASM_DIR)ps2ip_nm_irx.s: $(PS2SDK)/iop/irx/ps2ip-nm.irx | $(EE_ASM_DIR)
+	$(BIN2S) $< $@ ps2ip_nm_irx
+
+$(EE_ASM_DIR)ps2ftpd_irx.s: iop/ps2ftpd.irx | $(EE_ASM_DIR)
+	$(BIN2S) $< $@ ps2ftpd_irx
+
+# Built from the pinned R3LaunchELF sources by scripts/rebuild-ftp-drivers.sh.
+$(EE_ASM_DIR)ftp_%_irx.s: iop/__precompiled/ftp_%.irx | $(EE_ASM_DIR)
+	$(BIN2S) $< $@ ftp_$*_irx
+endif
 
 ifeq ($(ETH),1)
 $(EE_ASM_DIR)ps2ip_irx.s: $(PS2SDK)/iop/irx/ps2ip.irx | $(EE_ASM_DIR)
@@ -672,9 +692,6 @@ endif
 $(EE_ASM_DIR)ps2smap_irx.s: $(PS2SMAP_SOURCE) | $(EE_ASM_DIR)
 	$(BIN2S) $< $@ ps2smap_irx
 
-$(EE_ASM_DIR)ps2ftpd_irx.s: iop/ps2ftpd.irx | $(EE_ASM_DIR)
-	$(BIN2S) $< $@ ps2ftpd_irx
-
 $(EE_ASM_DIR)ps2netfs_irx.s: $(PS2SDK)/iop/irx/ps2netfs.irx | $(EE_ASM_DIR)
 	$(BIN2S) $< $@ ps2netfs_irx
 
@@ -684,13 +701,10 @@ endif
 
 ifeq ($(UDPFS),1)
 UDPFS_THIRDPARTY_ROOT := thirdparty/nhddl-legacy/iop/udpfs
-UDPFS_SMAP_SOURCE :=
+UDPFS_SMAP_SOURCE := iop/__generated/udpfs_smap.irx
 UDPFS_MINISTACK_SOURCE :=
 UDPFS_IOMAN_SOURCE :=
 
-ifneq ($(wildcard $(UDPFS_THIRDPARTY_ROOT)/smap/Makefile),)
-UDPFS_SMAP_SOURCE := iop/__generated/udpfs_smap.irx
-endif
 ifneq ($(wildcard $(UDPFS_THIRDPARTY_ROOT)/ministack/Makefile),)
 UDPFS_MINISTACK_SOURCE := iop/__generated/udpfs_ministack.irx
 endif
@@ -698,11 +712,6 @@ ifneq ($(wildcard $(UDPFS_THIRDPARTY_ROOT)/udpfs/Makefile),)
 UDPFS_IOMAN_SOURCE := iop/__generated/udpfs_ioman.irx
 endif
 
-ifeq ($(strip $(UDPFS_SMAP_SOURCE)),)
-ifneq ($(wildcard iop/__precompiled/udpfs_smap.irx),)
-UDPFS_SMAP_SOURCE := iop/__precompiled/udpfs_smap.irx
-endif
-endif
 ifeq ($(strip $(UDPFS_MINISTACK_SOURCE)),)
 ifneq ($(wildcard iop/__precompiled/udpfs_ministack.irx),)
 UDPFS_MINISTACK_SOURCE := iop/__precompiled/udpfs_ministack.irx
@@ -714,9 +723,6 @@ UDPFS_IOMAN_SOURCE := iop/__precompiled/udpfs_ioman.irx
 endif
 endif
 
-ifeq ($(strip $(UDPFS_SMAP_SOURCE)),)
-$(error Missing udpfs_smap.irx. Provide $(UDPFS_THIRDPARTY_ROOT)/smap sources or iop/__precompiled/udpfs_smap.irx)
-endif
 ifeq ($(strip $(UDPFS_MINISTACK_SOURCE)),)
 $(error Missing udpfs_ministack.irx. Provide $(UDPFS_THIRDPARTY_ROOT)/ministack sources or iop/__precompiled/udpfs_ministack.irx)
 endif
@@ -725,11 +731,11 @@ $(error Missing udpfs_ioman.irx. Provide $(UDPFS_THIRDPARTY_ROOT)/udpfs sources 
 endif
 
 ifneq ($(filter iop/__generated/udpfs_smap.irx,$(UDPFS_SMAP_SOURCE)),)
-$(UDPFS_SMAP_SOURCE): | iop/__generated
-	$(MAKE) -C $(UDPFS_THIRDPARTY_ROOT)/smap \
-		IOP_BIN_DIR=$(abspath iop/__generated)/ \
+UDPFS_SMAP_DEPS := $(wildcard iop/udpfs_smap/src/* iop/udpfs_smap/include/*) iop/udpfs_smap/Makefile
+$(UDPFS_SMAP_SOURCE): $(UDPFS_SMAP_DEPS) | iop/__generated
+	$(MAKE) -C iop/udpfs_smap \
 		IOP_OBJS_DIR=$(abspath iop/__generated/udpfs_smap_obj)/ \
-		IOP_BIN=udpfs_smap.irx
+		IOP_BIN=$(abspath $@)
 endif
 
 ifneq ($(filter iop/__generated/udpfs_ministack.irx,$(UDPFS_MINISTACK_SOURCE)),)
@@ -758,12 +764,12 @@ $(EE_ASM_DIR)udpfs_ioman_irx.s: $(UDPFS_IOMAN_SOURCE) | $(EE_ASM_DIR)
 	$(BIN2S) $< $@ udpfs_ioman_irx
 endif
 
-iop/ps2ftpd.irx: iop/oldlibs/ps2ftpd
+iop/ps2ftpd.irx: iop/oldlibs/ps2ftpd $(wildcard iop/oldlibs/ps2ftpd/src/*.[ch] iop/oldlibs/ps2ftpd/src/*.lst) iop/oldlibs/ps2ftpd/Makefile include/ftp_protocol.h
 	$(MAKE) -C $<
 
 LOCAL_PS2HDD_OSD_IRX := iop/ps2hdd_osd/ps2hdd-osd.irx
 PS2HDD_OSD_SOURCE ?= $(LOCAL_PS2HDD_OSD_IRX)
-PS2HDD_OSD_DEPS := $(wildcard iop/ps2hdd_osd/*.[ch]) iop/ps2hdd_osd/imports.lst iop/ps2hdd_osd/Makefile
+PS2HDD_OSD_DEPS := $(wildcard iop/ps2hdd_osd/*.[ch]) iop/ps2hdd_osd/imports.lst iop/ps2hdd_osd/Makefile include/hdd_system_passwords.h
 
 $(LOCAL_PS2HDD_OSD_IRX): $(PS2HDD_OSD_DEPS)
 	$(MAKE) -C iop/ps2hdd_osd
@@ -774,15 +780,27 @@ $(EE_ASM_DIR)ps2hdd_irx.s: $(PS2HDD_OSD_SOURCE) | $(EE_ASM_DIR)
 $(EE_ASM_DIR)ps2fs_irx.s: $(PS2SDK)/iop/irx/ps2fs.irx | $(EE_ASM_DIR)
 	$(BIN2S) $< $@ ps2fs_irx
 	
-ifeq ($(DVRP),1)
+iop/hdd_format/hdd_format-$(EXFAT).irx: $(wildcard iop/hdd_format/*.[ch]) iop/hdd_format/imports.lst iop/hdd_format/Makefile include/hdd_format_rpc.h
+	$(MAKE) -C iop/hdd_format EXFAT=$(EXFAT)
+
+$(EE_ASM_DIR)hdd_format_irx.s: iop/hdd_format/hdd_format-$(EXFAT).irx | $(EE_ASM_DIR)
+	$(BIN2S) $< $@ hdd_format_irx
+
 $(EE_ASM_DIR)ps2atad_irx.s: $(PS2SDK)/iop/irx/ps2atad.irx | $(EE_ASM_DIR)
 	$(BIN2S) $< $@ ps2atad_irx
 
+ifeq ($(DVRP),1)
 $(EE_ASM_DIR)dvrdrv_irx.s: $(DVRDRV_SOURCE) | $(EE_ASM_DIR)
 	$(BIN2S) $< $@ dvrdrv_irx
 
 $(EE_ASM_DIR)dvrfile_irx.s: $(DVRFILE_SOURCE) | $(EE_ASM_DIR)
 	$(BIN2S) $< $@ dvrfile_irx
+
+$(EE_ASM_DIR)dvrmisc_irx.s: $(PS2SDK)/iop/irx/dvrmisc.irx | $(EE_ASM_DIR)
+	$(BIN2S) $< $@ dvrmisc_irx
+
+$(EE_ASM_DIR)rmmanx_irx.s: $(PS2SDK)/iop/irx/rmmanx.irx | $(EE_ASM_DIR)
+	$(BIN2S) $< $@ rmmanx_irx
 endif
 
 iop/hdl_info.irx: iop/hdl_info
@@ -821,8 +839,8 @@ $(EE_ASM_DIR)ds34bt.s: iop/ds34bt.irx | $(EE_ASM_DIR)
 $(EE_ASM_DIR)padman.s: $(PADMAN_SOURCE) | $(EE_ASM_DIR)
 	$(BIN2S) $< $@ padman_irx
 
-loader/loader.elf: loader
-	$(MAKE) -C $<
+loader/loader.elf: loader/loader.c loader/disc_exec.S loader/linkfile loader/Makefile loader/Rules.make
+	$(MAKE) -C loader
 
 $(EE_ASM_DIR)loader_elf.s: loader/loader.elf | $(EE_ASM_DIR)
 	$(BIN2S) $< $@ loader_elf

@@ -2,15 +2,8 @@
 //File name:   filer_mount.c
 //--------------------------------------------------------------
 #include "filer_internal.h"
-
-#ifdef ULE_DEBUG_BUILD
-#ifndef FILEOP_TRACE
-#define FILEOP_TRACE 1
-#endif
-#else
-#undef FILEOP_TRACE
-#define FILEOP_TRACE 0
-#endif
+#include "gui_hdd0_format.h"
+#include "save_manager.h"
 
 int mountParty(const char *party)
 {
@@ -127,27 +120,17 @@ int getDVRPPartyMountIndex(const char *party)
 #ifdef DVRP
 int mountDVRPParty(const char *party)
 {
-	int i;
+	// DVRFILE fixes __xcontents at dvr_pfs0: and __xdata at dvr_pfs1:.
+	// Always resolve by partition, regardless of which volume was used last.
+	int unit = getDVRPPartyMountIndex(party);
 
-	for (i = 0; i < MOUNT_LIMIT; i++) {  //Here we check already mounted PFS indexes
-		if (!strcmp(party, mountedDVRPParty[i]))
-			goto return_i;
-	}
-
-	i = getDVRPPartyMountIndex(party);
-	if (i < 0) {
+	if (unit < 0)
 		return -1;
-	}
-	strcpy(mountedDVRPParty[i], party);
-return_i:
-	latestDVRPMount = i;
-	return i;
+	latestDVRPMount = unit;
+	return unit;
 }
 void unmountDVRPParty(int party_ix)
 {
-	if (party_ix < MOUNT_LIMIT) {
-		mountedDVRPParty[party_ix][0] = 0;
-	}
 	if (latestDVRPMount == party_ix)
 		latestDVRPMount = -1;
 }
@@ -162,7 +145,10 @@ void unmountAll(void)
 	for (i = 0; i < 2; i++) {
 		if (vmcMounted[i]) {
 			vmc_str[3] = '0' + i;
-			fileXioUmount(vmc_str);
+			if (saveVmcSlot(vmc_str) >= 0)
+				saveVmcUnmount(i);
+			else
+				fileXioUmount(vmc_str);
 			vmcMounted[i] = 0;
 			vmc_PartyIndex[i] = -1;
 		}
@@ -179,39 +165,17 @@ void unmountAll(void)
 	}
 	latestMount = -1;
 #ifdef DVRP
-	for (i = 0; i < MOUNT_LIMIT; i++) {
-		if (mountedDVRPParty[i][0] != 0) {
-			mountedDVRPParty[i][0] = 0;
-		}
-	}
 	latestDVRPMount = -1;
-	#endif
+#endif
 }
-static int getHddPartyFromPath(const char *path, char *party, size_t party_size)
-{
-	const char *start;
-	const char *end;
 
-	if (strncmp(path, "hdd", 3) || path[3] < '0' || path[3] > '9' || path[4] != ':' || path[5] != '/')
-		return 0;
-	start = path + 6;
-	if (start[0] == '\0')
-		return 0;
-	end = strchr(start, '/');
-	if (end == NULL)
-		end = start + strlen(start);
-	if (end <= start)
-		return 0;
-	snprintf(party, party_size, "hdd%c:%.*s", path[3], (int)(end - start), start);
-	return 1;
-}
 static int clipboardUsesHddParty(const char *party)
 {
 	char clipParty[MAX_NAME];
 
 	if (nclipFiles <= 0 || clipPath[0] == '\0')
 		return 0;
-	if (!getHddPartyFromPath(clipPath, clipParty, sizeof(clipParty)))
+	if (getHddParty(clipPath, NULL, clipParty, NULL) < 0)
 		return 0;
 	return (strcmp(clipParty, party) == 0);
 }

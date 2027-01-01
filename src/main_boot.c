@@ -4,6 +4,7 @@
 #include "launchelf.h"
 #include "init.h"
 #include "main_boot.h"
+#include "main_gameid.h"
 
 void captureBootArguments(int argc, char *argv[], int *boot_argc, char *boot_argv[], int boot_argv_cap)
 {
@@ -42,11 +43,14 @@ enum BOOT_DEVICE performEarlyBootInitialization(const char *arg0, char *boot_pat
 	size_t cnf_path_buf_len;
 
 	Reset();
+	displayRetroGemGameID("WLE-R3Z", 1);
 	Init_Default_Language();
 	if (wleExists("rom0:PSXVER")) {
 		console_is_PSX = 1;
 		DPRINTF("# Console is PSX-DESR\n");
 	}
+	// Arm the button before boot-device setup, including MC and USB boots.
+	setupPowerOff();
 	boot = prepareBootDeviceAndPath(arg0, boot_path, boot_path_len);
 	bringUpBootDeviceStack(boot);
 	initializeBootDisplayDefaults();

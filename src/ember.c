@@ -102,28 +102,28 @@ int PrepareEmberLaunch(const char *image_path, char *ember_path, size_t ember_pa
 	char check_path[MAX_PATH];
 
 	if (ember_path == NULL || ember_path_size == 0 || game_arg == NULL || game_arg_size == 0)
-		return emberSetMessage(message, message_size, "Ember launch failed: %s", image_path);
+		return emberSetMessage(message, message_size, LNG(Ember_Launch), image_path);
 	ember_path[0] = '\0';
 	game_arg[0] = '\0';
 
 	if (!IsEmberDiscImagePath(image_path))
-		return emberSetMessage(message, message_size, "This file isn't an Ember disc image: %s", image_path);
+		return emberSetMessage(message, message_size, LNG(Ember_Image), image_path);
 
 	games = findEmberGamesSegment(image_path);
 	if (games == NULL)
-		return emberSetMessage(message, message_size, "Ember images must be under a games folder: %s", image_path);
+		return emberSetMessage(message, message_size, LNG(Ember_Games), image_path);
 
 	relative_image = games + strlen("games/");
 	if (relative_image[0] == '\0')
-		return emberSetMessage(message, message_size, "Ember image path is incomplete: %s", image_path);
+		return emberSetMessage(message, message_size, LNG(Ember_Incomplete), image_path);
 
 	game_file_sep = strchr(relative_image, '/');
 	if (game_file_sep == NULL || game_file_sep == relative_image || game_file_sep[1] == '\0')
-		return emberSetMessage(message, message_size, "Ember images must be inside a game folder: %s", image_path);
+		return emberSetMessage(message, message_size, LNG(Ember_Subfolder), image_path);
 
 	root_len = (size_t)(games - image_path);
 	if (root_len + strlen("ember.elf") >= ember_path_size)
-		return emberSetMessage(message, message_size, "Ember path is too long: %s", image_path);
+		return emberSetMessage(message, message_size, LNG(Ember_Path), image_path);
 
 	memcpy(ember_path, image_path, root_len);
 	ember_path[root_len] = '\0';
@@ -131,12 +131,12 @@ int PrepareEmberLaunch(const char *image_path, char *ember_path, size_t ember_pa
 
 	len = snprintf(game_arg, game_arg_size, "%s", relative_image);
 	if (len <= 0 || len >= (int)game_arg_size)
-		return emberSetMessage(message, message_size, "Ember argument is too long: %s", image_path);
+		return emberSetMessage(message, message_size, LNG(Ember_Argument), image_path);
 
 	snprintf(check_path, sizeof(check_path), "%s", ember_path);
 	exec_kind = checkELFheader(check_path);
 	if (exec_kind <= 0)
-		return emberSetMessage(message, message_size, "Cannot find Ember ELF: %s", ember_path);
+		return emberSetMessage(message, message_size, LNG(Ember_ELF_Missing), ember_path);
 
 	return 1;
 }
