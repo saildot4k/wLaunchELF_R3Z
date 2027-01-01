@@ -79,7 +79,7 @@ static int preparePopstarterElfLaunch(const char *path, char *fullpath, size_t f
 		return POPSTARTER_ERR_INVALID_POPSTARTER;
 	}
 
-	if (isHddDevicePath(path)) {
+	if (isHddBrowserPath(path)) {
 		loadHddModules();
 		if (!checkExecutablePath(path, exec_kind))
 			return POPSTARTER_ERR_INVALID_POPSTARTER;

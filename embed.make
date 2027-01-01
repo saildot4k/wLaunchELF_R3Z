@@ -628,7 +628,7 @@ $(MMCEMAN_AUTOGEN): $(MMCEMAN_LOCAL_SOURCES) | iop/__generated
 $(EE_ASM_DIR)vmcman_irx.c: $(VMCMAN_SOURCE) scripts/bin2c-fallback.sh | $(EE_ASM_DIR)
 	sh scripts/bin2c-fallback.sh $< $@ vmcman_irx
 
-$(EE_OBJS_DIR)vmcman_irx.o: $(EE_ASM_DIR)vmcman_irx.c | $(EE_OBJS_DIR)
+$(EE_OBJS_DIR)vmcman_irx.o: $(EE_ASM_DIR)vmcman_irx.c Makefile | $(EE_OBJS_DIR)
 	@echo -e "\033[1m CC  - $@\033[0m"
 	$(EE_CC) $(EE_CFLAGS) $(EE_INCS) -c $< -o $@
 

@@ -1,16 +1,7 @@
 #include "launchelf.h"
 #include "save_manager.h"
-#include "filer_shared.h"
+#include "filer_internal.h"
 #include "init.h"
-
-#ifdef ULE_DEBUG_BUILD
-#ifndef FILEOP_TRACE
-#define FILEOP_TRACE 1
-#endif
-#else
-#undef FILEOP_TRACE
-#define FILEOP_TRACE 0
-#endif
 
 static void ensurePathMemoryCardAccessible(const char *path)
 {

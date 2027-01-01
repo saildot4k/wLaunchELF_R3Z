@@ -3,6 +3,7 @@
 //--------------------------------------------------------------
 #include "launchelf.h"
 #include "init.h"
+#include "gui_hdd0_format.h"
 #include "main_actions.h"
 #include "main_exploit_installer.h"
 #include "main_gameid.h"
@@ -74,18 +75,9 @@ void CleanUpForExec(void)
 //------------------------------
 //endfunc CleanUpForExec
 //---------------------------------------------------------------------------
-static int isHddLaunchPath(const char *path)
-{
-	return (!strncmp(path, "hdd", 3) && path[3] >= '0' && path[3] <= '9' && path[4] == ':' && path[5] == '/');
-}
-
 static int isStandardHddPfsPath(const char *path)
 {
-	return (path != NULL &&
-	        !strncmp(path, "hdd", 3) &&
-	        path[3] >= '0' && path[3] <= '9' &&
-	        path[4] == ':' &&
-	        strstr(path + 5, ":pfs:") != NULL);
+	return isHddPartyPath(path) && strstr(path + 5, ":pfs:") != NULL;
 }
 
 static int isIsoLaunchPath(const char *path)
@@ -126,7 +118,7 @@ static const char *normalizeNeutrinoArgPath(const char *path, char *buffer, size
 	if (path == NULL || path[0] == '\0' || buffer == NULL || buffer_size == 0)
 		return path;
 
-	if (isHddLaunchPath(path)) {
+	if (isHddBrowserPath(path)) {
 		partition = path + 6;
 		if (partition[0] == '\0')
 			return path;
@@ -376,7 +368,7 @@ static int prepareConfiguredElfLaunch(const char *elf_path, char *fullpath, size
 		return checkExecutablePath(fullpath, exec_kind);
 	}
 
-	if (isHddLaunchPath(elf_path)) {
+	if (isHddBrowserPath(elf_path)) {
 		loadHddModules();
 		if (!checkExecutablePath(elf_path, exec_kind))
 			return 0;
@@ -667,6 +659,34 @@ static void executeBrowserSelection(char *selected_path, const MainExecuteContex
 	}
 }
 
+// Probe the configured spelling first, then the two physical memory cards.
+static int resolveOsdsysPath(char *path, size_t capacity, const char *configured)
+{
+	int n = snprintf(path, capacity, "%s", configured);
+	if (n < 0 || (size_t)n >= capacity)
+		return 0;
+	if (wleExists(path))
+		return 1;
+	if (strncmp(path, "mc:", 3) || (size_t)n + 1 >= capacity)
+		return 0;
+	memmove(path + 3, path + 2, n - 1);  // Include the colon and terminator.
+	path[2] = '0';
+	if (wleExists(path))
+		return 1;
+	path[2] = '1';
+	return wleExists(path);
+}
+
+static void launchMcKelf(const char *path)
+{
+	char arg[MAX_PATH + sizeof("-x ") - 1];
+	char *args[] = {"-m rom0:SIO2MAN", "-m rom0:MCMAN", "-m rom0:MCSERV", arg};
+
+	snprintf(arg, sizeof(arg), "-x %s", path);
+	CleanUpForExec();
+	LoadExecPS2("moduleload", 4, args);
+}
+
 // Execute. Execute an action. May be called recursively.
 // For any path specified, its device must be accessible.
 //------------------------------
@@ -783,7 +803,7 @@ Recurse_for_ESR:  //Recurse here for PS2Disc command with ESR disc
 		return;
 	}
 #endif
-	else if (isHddLaunchPath(path)) {
+	else if (isHddBrowserPath(path)) {
 		loadHddModules();
 		if ((t = checkELFheader(path)) <= 0)
 			goto ELFnotFound;
@@ -920,44 +940,12 @@ Recurse_for_ESR:  //Recurse here for PS2Disc command with ESR disc
 		goto ELFnotFound;
 #endif
 	} else if (!stricmp(path, setting->Misc_OSDSYS)) {
-		char arg0[20], arg1[20], arg2[20], arg3[40];
-		char *args[4] = {arg0, arg1, arg2, arg3};
-		char kelf_loader[40];
-		int fd, argc;
-
+		const char *configured = ctx->default_osdsys_path;
 		if (setting->LK_Flag[SETTING_LK_OSDSYS] && setting->LK_Path[SETTING_LK_OSDSYS][0])
-			strcpy(path, setting->LK_Path[SETTING_LK_OSDSYS]);
-		else
-			strcpy(path, ctx->default_osdsys_path);
-
-		fd = genOpen(path, FIO_O_RDONLY);
-		if (fd >= 0)
-			goto close_fd_and_launch_OSDSYS;
-		if (strncmp(path, "mc:", 3) != 0)
+			configured = setting->LK_Path[SETTING_LK_OSDSYS];
+		if (!resolveOsdsysPath(fullpath, sizeof(fullpath), configured))
 			goto ELFnotFound;
-		strcpy(fullpath, path);
-		path[2] = '0';
-		strcpy(path + 3, fullpath + 2);
-		fd = genOpen(path, FIO_O_RDONLY);
-		if (fd >= 0)
-			goto close_fd_and_launch_OSDSYS;
-		path[2] = '1';
-		fd = genOpen(path, FIO_O_RDONLY);
-		if (fd >= 0)
-			goto close_fd_and_launch_OSDSYS;
-		if (fd < 0)
-			goto ELFnotFound;
-	close_fd_and_launch_OSDSYS:
-		genClose(fd);
-		strcpy(arg0, "-m rom0:SIO2MAN");
-		strcpy(arg1, "-m rom0:MCMAN");
-		strcpy(arg2, "-m rom0:MCSERV");
-		sprintf(arg3, "-x %s", path);
-		argc = 4;
-		strcpy(kelf_loader, "moduleload");
-		CleanUpForExec();
-		LoadExecPS2(kelf_loader, argc, args);
-
+		launchMcKelf(fullpath);
 	} else if (!stricmp(path, setting->Misc_PS2Disc)) {
 		drawMsg(LNG(Reading_SYSTEMCNF));
 		party[0] = 0;
@@ -999,20 +987,13 @@ Recurse_for_ESR:  //Recurse here for PS2Disc command with ESR disc
 				}
 
 				//DVD Video Disc, so launch DVD player
-				char arg0[20], arg1[20], arg2[20], arg3[40];
-				char *args[4] = {arg0, arg1, arg2, arg3};
-				char kelf_loader[40];
+				char arg0[] = "-k rom1:EROMDRVA", arg2[] = "-x erom0:DVDPLA";
+				char *args[] = {arg0, "-m erom0:UDFIO", arg2};
 				char MG_region[10];
-				int i, pos, tst, argc;
+				int i, pos, tst;
 
 				if ((tst = SifLoadModule("rom0:ADDDRV", 0, NULL)) < 0)
 					goto Fail_DVD_Video;
-
-				strcpy(arg0, "-k rom1:EROMDRVA");
-				strcpy(arg1, "-m erom0:UDFIO");
-				strcpy(arg2, "-x erom0:DVDPLA");
-				argc = 3;
-				strcpy(kelf_loader, "moduleload2 rom1:UDNL rom1:DVDCNF");
 
 				strcpy(MG_region, "ACEJMORU");
 				pos = strlen(arg0) - 1;
@@ -1044,17 +1025,12 @@ Recurse_for_ESR:  //Recurse here for PS2Disc command with ESR disc
 				if ((tst < 0) && (dvdpl_update == 0))
 					goto Fail_PS2Disc;  //We must abort if no working kelf found
 
-				if (dvdpl_update) {  // Launch DVD player from memory card
-					strcpy(arg0, "-m rom0:SIO2MAN");
-					strcpy(arg1, "-m rom0:MCMAN");
-					strcpy(arg2, "-m rom0:MCSERV");
-					sprintf(arg3, "-x %s", dvdpl_path);  // -x :elf is encrypted for mc
-					argc = 4;
-					strcpy(kelf_loader, "moduleload");
+				if (dvdpl_update) {
+					launchMcKelf(dvdpl_path);
+				} else {
+					CleanUpForExec();
+					LoadExecPS2("moduleload2 rom1:UDNL rom1:DVDCNF", 3, args);
 				}
-
-				CleanUpForExec();
-				LoadExecPS2(kelf_loader, argc, args);
 
 			Fail_DVD_Video:
 				sprintf(ctx->main_msg, "DVD-Video %s", LNG(Failed));
@@ -1197,9 +1173,11 @@ Recurse_for_ESR:  //Recurse here for PS2Disc command with ESR disc
 	ELFnotFound:
 		LaunchArgsClear();
 		if (t == 0)
-			sprintf(ctx->main_msg, "%s %s.", fullpath, LNG(is_Not_Found));
+			snprintf(ctx->main_msg, MAX_PATH, "%.*s %s.",
+			         statusPathWidth(LNG(is_Not_Found), sizeof(" .")), fullpath, LNG(is_Not_Found));
 		else
-			sprintf(ctx->main_msg, "%s: %s.", LNG(This_file_isnt_an_ELF), fullpath);
+			snprintf(ctx->main_msg, MAX_PATH, "%s: %.*s.", LNG(This_file_isnt_an_ELF),
+			         statusPathWidth(LNG(This_file_isnt_an_ELF), sizeof(": .")), fullpath);
 		return;
 	}
 }

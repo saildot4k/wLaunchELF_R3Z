@@ -322,7 +322,7 @@ typedef struct
 	int gw[4];
 } data_ip_struct;
 
-extern char LaunchElfDir[MAX_PATH], LaunchElfBootDir[MAX_PATH], LastDir[MAX_NAME];
+extern char LaunchElfDir[MAX_PATH], LaunchElfBootDir[MAX_PATH], LastDir[MAX_PATH];
 extern char LoadedConfigPath[MAX_PATH], LoadedIPConfigPath[MAX_PATH];
 
 #ifndef IPCONF_MAX_LEN
@@ -537,6 +537,7 @@ void initHOST(void);
 #if defined(ETH) || defined(UDPFS)
 char *makeHostPath(char *dp, char *sp);
 #endif
+int statusPathWidth(const char *label, size_t reserved);
 int ynDialog(const char *message);
 void nonDialog(char *message);
 int keyboard(char *out, int max);

@@ -271,7 +271,9 @@ static void loadBasicModules(void);
 static int loadExternalFile(char *argPath, void **fileBaseP, int *fileSizeP);
 static int loadExternalModule(char *modPath, void *defBase, int defSize);
 static void loadUsbDModule(void);
+#ifdef EXFAT
 static void waitForUsbMassBdmfsSettle(void);
+#endif
 static void loadKbdModules(void);
 static int pathUsesUsbMass(const char *path);
 void loadUsbModules(void);
@@ -284,7 +286,6 @@ static void resetUsbMassRuntimeState(void);
 static void resetDriverStackLoadTracking(void);
 static void resetRuntimeDeviceState(int show_status);
 static int loadDeviceStackForPath(const char *path);
-static void switchStorageDriverStack(int target_mode);
 static void switchBlockStorageStack(int target_mode);
 #if defined(ETH) && defined(UDPFS)
 static void switchNetworkStack(int target_mode);
@@ -1274,6 +1275,7 @@ static void loadUsbDModule(void)
 //------------------------------
 //endfunc loadUsbDModule
 //---------------------------------------------------------------------------
+#ifdef EXFAT
 static void waitForUsbMassBdmfsSettle(void)
 {
 	u64 ready_time;
@@ -1284,6 +1286,7 @@ static void waitForUsbMassBdmfsSettle(void)
 }
 //------------------------------
 //endfunc waitForUsbMassBdmfsSettle
+#endif
 //---------------------------------------------------------------------------
 static int pathUsesUsbMass(const char *path)
 {
@@ -1325,62 +1328,38 @@ void loadDs34InputModules(void)
 //endfunc loadDs34InputModules
 //---------------------------------------------------------------------------
 #endif
+static int loadUsbMassDriver(void)
+{
+	int id, ret;
+#ifdef EXFAT
+	int bdmfs_was_loaded = have_bdmfs;
+
+	if (!loadBdmCoreModules())
+		return 0;
+	// Only a fresh BDMFS load during USB startup needs this wait.
+	if (!bdmfs_was_loaded)
+		waitForUsbMassBdmfsSettle();
+	id = SifExecModuleBuffer(usbmass_bd_irx, size_usbmass_bd_irx, 0, NULL, &ret);
+	DPRINTF(" [USBMASS_BD] ID=%d, ret=%d\n", id, ret);
+#else
+	id = SifExecModuleBuffer(usb_mass_irx, size_usb_mass_irx, 0, NULL, &ret);
+	DPRINTF(" [USBMASS] ID=%d, ret=%d\n", id, ret);
+#endif
+	return id >= 0 && ret >= 0;
+}
+
 void loadUsbModules(void)
 {
-	int ret, ID __attribute__((unused));
-
 	if (!have_usbd || !have_usb_mass)
 		showLoadingModulesMsg("usb");
 
 	ensureCoreIoStackReady();
 	loadUsbDModule();
-
-#ifdef EXFAT
-	if (have_usbd && !have_usb_mass) {
-		int loaded_ok = 1;
-		/*
-		 * EXFAT builds use the embedded BDM stack.
-		 * There is no dedicated external override path in current config.
-		 */
-		if (!have_bdm) {
-			ID = SifExecModuleBuffer(bdm_irx, size_bdm_irx, 0, NULL, &ret);
-			DPRINTF(" [BDM] ID=%d, ret=%d\n", ID, ret);
-			have_bdm = (ID >= 0 && ret >= 0);
-		}
-		if (!have_bdm)
-			loaded_ok = 0;
-		if (loaded_ok && !have_bdmfs) {
-			ID = SifExecModuleBuffer(bdmfs_fatfs_irx, size_bdmfs_fatfs_irx, 0, NULL, &ret);
-			DPRINTF(" [BDMFS_FATFS] ID=%d, ret=%d\n", ID, ret);
-			have_bdmfs = (ID >= 0 && ret >= 0);
-			if (have_bdmfs)
-				waitForUsbMassBdmfsSettle();
-		}
-		if (!have_bdmfs)
-			loaded_ok = 0;
-		if (loaded_ok) {
-			ID = SifExecModuleBuffer(usbmass_bd_irx, size_usbmass_bd_irx, 0, NULL, &ret);
-			DPRINTF(" [USBMASS_BD] ID=%d, ret=%d\n", ID, ret);
-			if (ID < 0 || ret < 0)
-				loaded_ok = 0;
-		}
-		if (loaded_ok) {
-			delay(3);
-			USB_mass_loaded = 1;
-			have_usb_mass = 1;
-		}
+	if (have_usbd && !have_usb_mass && loadUsbMassDriver()) {
+		delay(3);
+		USB_mass_loaded = 1;
+		have_usb_mass = 1;
 	}
-#else
-	if (have_usbd && !have_usb_mass) {
-		ID = SifExecModuleBuffer(usb_mass_irx, size_usb_mass_irx, 0, NULL, &ret);
-		DPRINTF(" [USBMASS] ID=%d, ret=%d\n", ID, ret);
-		if (ID >= 0 && ret >= 0) {
-			delay(3);
-			USB_mass_loaded = 1;  //internal embedded driver
-			have_usb_mass = 1;
-		}
-	}
-#endif
 
 	if (USB_mass_loaded == 1)                       //if using the internal mass driver
 		USB_mass_max_drives = USB_MASS_MAX_DRIVES;  //allow multiple drives
@@ -1651,9 +1630,9 @@ void ensureMemoryCardPortAccessible(int port)
 #endif
 }
 
+#if defined(MMCE) || defined(MX4SIO)
 static void switchStorageDriverStack(int target_mode)
 {
-#if defined(MMCE) || defined(MX4SIO)
 	if (storage_driver_stack_mode == target_mode)
 		return;
 
@@ -1661,10 +1640,8 @@ static void switchStorageDriverStack(int target_mode)
 		DPRINTF("Switching storage driver stack (%d -> %d), resetting IOP\n", storage_driver_stack_mode, target_mode);
 		resetRuntimeDeviceState(TRUE);
 	}
-#else
-	(void)target_mode;
-#endif
 }
+#endif
 
 static void switchBlockStorageStack(int target_mode)
 {

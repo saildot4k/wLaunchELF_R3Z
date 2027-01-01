@@ -371,6 +371,8 @@ MG_CHALLENGE_IV=11569b681f98ebe5c9fab2cf670ee97e380a94ee9d85e69d99aa32d6ab2471b7
 
 ### Build shortcuts
 
+Release builds use `-Os -flto` for the main EE executable. The embedded loader and IOP modules keep their own build flags. Use `make rebuild EE_OPTFLAGS=-O2` to compare with the previous optimization level. Clean the variant object directories with `make clean-ds34-variants` when switching flags for the shortcuts below.
+
 - `make all-ds34-off` builds a dedicated ELF without DS34 support.
 - `make all-ds34-on` builds a dedicated ELF with DS34 support.
 - `make all-ds34-variants` builds both variants in one run.

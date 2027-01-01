@@ -2,16 +2,8 @@
 //File name:   filer_mount.c
 //--------------------------------------------------------------
 #include "filer_internal.h"
+#include "gui_hdd0_format.h"
 #include "save_manager.h"
-
-#ifdef ULE_DEBUG_BUILD
-#ifndef FILEOP_TRACE
-#define FILEOP_TRACE 1
-#endif
-#else
-#undef FILEOP_TRACE
-#define FILEOP_TRACE 0
-#endif
 
 int mountParty(const char *party)
 {
@@ -176,31 +168,14 @@ void unmountAll(void)
 	latestDVRPMount = -1;
 #endif
 }
-static int getHddPartyFromPath(const char *path, char *party, size_t party_size)
-{
-	const char *start;
-	const char *end;
 
-	if (strncmp(path, "hdd", 3) || path[3] < '0' || path[3] > '9' || path[4] != ':' || path[5] != '/')
-		return 0;
-	start = path + 6;
-	if (start[0] == '\0')
-		return 0;
-	end = strchr(start, '/');
-	if (end == NULL)
-		end = start + strlen(start);
-	if (end <= start)
-		return 0;
-	snprintf(party, party_size, "hdd%c:%.*s", path[3], (int)(end - start), start);
-	return 1;
-}
 static int clipboardUsesHddParty(const char *party)
 {
 	char clipParty[MAX_NAME];
 
 	if (nclipFiles <= 0 || clipPath[0] == '\0')
 		return 0;
-	if (!getHddPartyFromPath(clipPath, clipParty, sizeof(clipParty)))
+	if (getHddParty(clipPath, NULL, clipParty, NULL) < 0)
 		return 0;
 	return (strcmp(clipParty, party) == 0);
 }

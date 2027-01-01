@@ -26,31 +26,38 @@ int wleExists(const char *path)
 // -1 == Not uLE related path
 int uLE_related(char *pathout, const char *pathin)
 {
-	int ret;
-
-	if (!strncmp(pathin, "uLE:/", 5)) {
-		sprintf(pathout, "%s%s", LaunchElfDir, pathin + 5);
-		if (wleExists(pathout))
-			return 1;
-
-		sprintf(pathout, "%s%s", "mc0:/SYS-CONF/", pathin + 5);
-		if (!strncmp(LaunchElfDir, "mc1", 3))
-			pathout[2] = '1';
-		if (wleExists(pathout))
-			return 1;
-
-		pathout[2] ^= 1;  //switch between mc0 and mc1
-		if (wleExists(pathout))
-			return 1;
-
-		//Default to LaunchElfDir
-		sprintf(pathout, "%s%s", LaunchElfDir, pathin + 5);
-		return 0;
+	if (strncmp(pathin, "uLE:/", 5)) {
+		if (strlen(pathin) >= MAX_PATH) {
+			pathout[0] = '\0';
+			return 0;
+		}
+		strcpy(pathout, pathin);
+		return -1;
 	}
 
-	ret = -1;
-	strcpy(pathout, pathin);
-	return ret;
+	const char *leaf = pathin + 5;
+	int length = snprintf(pathout, MAX_PATH, "%s%s", LaunchElfDir, leaf);
+	if (length >= 0 && length < MAX_PATH && wleExists(pathout))
+		return 1;
+
+	if (strlen(leaf) + sizeof("mc0:/SYS-CONF/") <= MAX_PATH) {
+		strcpy(pathout, "mc0:/SYS-CONF/");
+		if (!strncmp(LaunchElfDir, "mc1", 3))
+			pathout[2] = '1';
+		strcat(pathout, leaf);
+		if (wleExists(pathout))
+			return 1;
+		pathout[2] ^= 1;  // Try the other card.
+		if (wleExists(pathout))
+			return 1;
+	}
+
+	// Keep the launch directory for a file being created, never a truncated path.
+	if (length < 0 || length >= MAX_PATH)
+		pathout[0] = '\0';
+	else
+		snprintf(pathout, MAX_PATH, "%s%s", LaunchElfDir, leaf);
+	return 0;
 }
 
 int IsTextEditorFileType(const char *path)

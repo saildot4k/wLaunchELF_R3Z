@@ -119,7 +119,7 @@ static void formatCommand(char *line, size_t size, const LsFtpCommand *command)
 	}
 	if (year && menuTitleConvertTimestampToLocalTime(&year, &month, &day, &hour, &minute, &second))
 		snprintf(time, sizeof(time), "%02d:%02d:%02d", hour, minute, second);
-	snprintf(line, size, "%s  %.48s", time, command->text);
+	snprintf(line, size, "%.8s  %.48s", time, command->text);
 	// Client filenames must not inject line breaks or controller glyphs.
 	for (char *p = line; *p; p++)
 		if ((unsigned char)*p < 32 || (unsigned char)*p > 126)

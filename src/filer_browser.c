@@ -16,19 +16,6 @@
 #define SOURCE_DEVICE_WAIT_INTERVAL_MS 1000
 #define SOURCE_DEVICE_WAIT_TIMEOUT_MS 6000
 
-#define SOURCE_DEVICE_WAIT_INTERVAL_MS 1000
-#define SOURCE_DEVICE_WAIT_TIMEOUT_MS 6000
-
-static int isHddBrowserPath(const char *path)
-{
-	return (!strncmp(path, "hdd", 3) && path[3] >= '0' && path[3] <= '9' && path[4] == ':' && path[5] == '/');
-}
-
-static int isHddRootPath(const char *path)
-{
-	return (isHddBrowserPath(path) && path[6] == '\0');
-}
-
 static int isGenericUsbRootPath(const char *path)
 {
 	return (!strcmp(path, "usb:") || !strcmp(path, "usb:/"));
@@ -515,7 +502,7 @@ static int menu(const char *path, FILEINFO *file)
 				)
 		write_disabled = 1;
 
-	if ((isHddRootPath(path) || !strcmp(path, "dvr_hdd0:/")) || path[0] == 0)  //No menu cmds in partition/device lists
+	if (isPartitionListPath(path) || path[0] == 0)  //No menu cmds in partition/device lists
 		menu_disabled = 1;
 
 	if (menu_disabled) {
@@ -1141,11 +1128,109 @@ static void formatBrowserTimestamp(char *dst, size_t dst_size, const PS2TIME *ti
 	snprintf(dst, dst_size, "%s %s", time_text, date_text);
 }
 
+static int browserEntryPath(char *out, const char *path, const char *name, int folder, char *message)
+{
+	size_t used = strlen(path);
+	size_t length = strlen(name);
+	if (used + length + (folder ? 1 : 0) >= MAX_PATH) {
+		snprintf(message, MAX_PATH, LNG(Browser_Conversion), path);
+		browser_pushed = FALSE;
+		return FALSE;
+	}
+	if (out != path)
+		memcpy(out, path, used);
+	memcpy(out + used, name, length);
+	used += length;
+	if (folder)
+		out[used++] = '/';
+	out[used] = '\0';
+	return TRUE;
+}
+
+static int prepareIconFile(const char *path, const char *name, char *target, char *message)
+{
+	char question[512];
+	if (genFixPath(path, target) < 0 || filerAppendPath(target, MAX_PATH, name) < 0) {
+		snprintf(message, MAX_PATH, LNG(Browser_Conversion), path);
+		browser_pushed = FALSE;
+		return FALSE;
+	}
+	if (wleExists(target)) {
+		snprintf(question, sizeof(question), "\n\"%s\" %s.\n\n%s ?", name,
+		         LNG(file_alredy_exists), LNG(Do_you_wish_to_overwrite_it));
+		if (ynDialog(question) < 0)
+			return FALSE;
+		genRemove(target);
+	}
+	return TRUE;
+}
+
+static void createBrowserIcon(const char *path, char *message)
+{
+	char title[MAX_PATH], target[MAX_PATH];
+
+	if (filerConfirmExploitModify(path, NULL) < 0) {
+		browser_pushed = FALSE;
+		return;
+	}
+	snprintf(title, sizeof(title), "%s", LNG(Icon_Title));
+	if (keyboard(title, 36) <= 0 || !prepareIconFile(path, "icon.sys", target, message))
+		return;
+	make_iconsys(title, "icon.icn", target);
+	browser_cd = TRUE;
+	snprintf(title, sizeof(title), "%s", LNG(IconText));
+	keyboard(title, 36);
+	if (prepareIconFile(path, "icon.icn", target, message))
+		make_icon(title, target);
+}
+
+static int mountBrowserVmc(int slot, const char *path, const char *name)
+{
+	char device[] = "vmc0:";
+	char image[MAX_PATH];
+	int partition, result;
+
+	device[3] += slot;
+	// genFixPath also converts network paths and may reset the IOP.
+	partition = genFixPath(path, image);
+	if (partition < 0)
+		return partition;
+	if (filerAppendPath(image, sizeof(image), name) < 0)
+		return -ENAMETOOLONG;
+
+	if (vmcMounted[slot]) {
+		int previous = vmc_PartyIndex[slot];
+		if (saveVmcSlot(device) >= 0)
+			saveVmcUnmount(slot);
+		else
+			fileXioUmount(device);
+		if (previous >= 0 && previous != vmc_PartyIndex[slot ^ 1])
+			Party_vmcIndex[previous] = -1;
+		vmc_PartyIndex[slot] = -1;
+		vmcMounted[slot] = 0;
+	}
+
+	result = saveVmcMount(slot, image);
+	if (result == 0) {
+		if (!load_vmcman())
+			return get_vmcman_last_error();
+		result = fileXioMount(device, image, FIO_MT_RDWR);
+	}
+	if (result < 0)
+		return result;
+	if (partition < MOUNT_LIMIT) {
+		vmc_PartyIndex[slot] = partition;
+		Party_vmcIndex[partition] = slot;
+	}
+	vmcMounted[slot] = 1;
+	return 0;
+}
+
 int getFilePath(char *out, int cnfmode)
 {
 	char path[MAX_PATH], cursorEntry[MAX_PATH],
 	    msg0[MAX_PATH], msg1[MAX_PATH],
-	    tmp[MAX_PATH], tmp1[MAX_PATH], tmp2[MAX_PATH], ext[8], *p;
+	    tmp[MAX_PATH], tmp1[MAX_PATH], ext[8], *p;
 	char device_model[CONSOLE_MODEL_NAME_MAX_LEN + 1];
 	char device_bootrom[CONSOLE_INFO_LINE_MAX_LEN];
 	char device_dvdver[CONSOLE_INFO_LINE_MAX_LEN];
@@ -1154,7 +1239,7 @@ int getFilePath(char *out, int cnfmode)
 	FILEINFO files[MAX_ENTRY];
 	int top = 0, rows;
 	int x, y, y0, y1, list_end_y;
-	int i, j, ret, rv = -1;  //NB: rv is for return value of this function
+	int i, ret, rv = -1;  //NB: rv is for return value of this function
 	int usb_unit;
 	int event, post_event = 0;
 	int font_height;
@@ -1255,14 +1340,12 @@ int getFilePath(char *out, int cnfmode)
 					//pushed OK for a folder
 					if (!strcmp(files[browser_sel].name, ".."))
 						browser_up = TRUE;
-					else {
-						strcat(path, files[browser_sel].name);
-						strcat(path, "/");
+					else if (browserEntryPath(path, path, files[browser_sel].name, TRUE, msg0))
 						browser_cd = TRUE;
-					}
 				} else {
 					//pushed OK for a file
-					sprintf(out, "%s%s", path, files[browser_sel].name);
+					if (!browserEntryPath(out, path, files[browser_sel].name, FALSE, msg0))
+						continue;
 					if (cnfmode == NON_CNF &&
 					    (genCmpFileExt(out, "ELF") || genCmpFileExt(out, "KELF") || genCmpFileExt(out, "XLF")))
 						prepareElfLaunchIopReset(out);
@@ -1281,17 +1364,24 @@ int getFilePath(char *out, int cnfmode)
 			} else if (new_pad & PAD_R3) {  //New clause for uLE-relative paths
 				if (files[browser_sel].stats.AttrFile & sceMcFileAttrSubdir) {
 					//pushed R3 for a folder (navigate to uLE CNF folder)
-					strcpy(path, LaunchElfDir);
-					if ((p = strchr(path, ':'))) {                         //device separator ?
-						if (p[1] != '/') {                                 //missing path separator ? (mass: & host:)
-							p[1] = '/';                                    //insert path separator
-							strcpy(p + 2, LaunchElfDir + (p - path) + 1);  //append rest of pathname
+					p = strchr(LaunchElfDir, ':');
+					if (p && p[1] != '/') {
+						if (strlen(LaunchElfDir) + 1 >= sizeof(path)) {
+							snprintf(msg0, sizeof(msg0), LNG(Browser_Conversion), LaunchElfDir);
+							browser_pushed = FALSE;
+							continue;
 						}
-					}
+						size_t prefix = p + 1 - LaunchElfDir;
+						memcpy(path, LaunchElfDir, prefix);
+						path[prefix] = '/';
+						strcpy(path + prefix + 1, p + 1);
+					} else
+						strcpy(path, LaunchElfDir);
 					browser_cd = TRUE;
 				} else {
 					//pushed R3 for a file (treat as uLE-related)
-					sprintf(out, "%s%s", path, files[browser_sel].name);
+					if (!browserEntryPath(out, path, files[browser_sel].name, FALSE, msg0))
+						continue;
 					// Must to include a function for check IRX Header
 					if (((cnfmode == LK_ELF_CNF) || (cnfmode == NON_CNF)) && (checkELFheader(out) < 0)) {
 						browser_pushed = FALSE;
@@ -1332,7 +1422,8 @@ int getFilePath(char *out, int cnfmode)
 						rv = 0;  //flag pure path selected
 					} else {
 						//a file was highlighted, so prep to save with that filename
-						sprintf(out, "%s%s", path, files[browser_sel].name);
+						if (!browserEntryPath(out, path, files[browser_sel].name, FALSE, msg0))
+							continue;
 						rv = 1;  //flag pathname selected
 					}
 					strcpy(LastDir, path);
@@ -1511,106 +1602,26 @@ int getFilePath(char *out, int cnfmode)
 						}
 					}  //ends NEWDIR
 					else if (ret == NEWICON) {
-						if (filerConfirmExploitModify(path, NULL) < 0) {
+						createBrowserIcon(path, msg0);
+					} else if (ret == MOUNTVMC0 || ret == MOUNTVMC1) {
+						int slot = ret - MOUNTVMC0;
+						const char *name = files[browser_sel].name;
+						int result = mountBrowserVmc(slot, path, name);
+						if (result < 0) {
+							snprintf(msg1, sizeof(msg1), "\n'%s vmc%d:' for \"%s\"\nResult=%d",
+							         LNG(Mount), slot, name, result);
+							ynDialog(msg1);
 							browser_pushed = FALSE;
-							continue;
-						}
-						strcpy(tmp, LNG(Icon_Title));
-							if (keyboard(tmp, 36) <= 0)
-								goto DoneIcon;
-							if (genFixPath(path, tmp1) < 0) {
-								snprintf(msg0, sizeof(msg0), LNG(Browser_Conversion), path);
-								goto DoneIcon;
-							}
-							strcat(tmp1, "icon.sys");
-							if ((ret = genOpen(tmp1, FIO_O_RDONLY)) >= 0) {  //if old "icon.sys" file exists
-								genClose(ret);
-							sprintf(msg1,
-							        "\n\"icon.sys\" %s.\n\n%s ?", LNG(file_alredy_exists),
-							        LNG(Do_you_wish_to_overwrite_it));
-							if (ynDialog(msg1) < 0)
-								goto DoneIcon;
-							genRemove(tmp1);
-							}
-							make_iconsys(tmp, "icon.icn", tmp1);
-							browser_cd = TRUE;
-							strcpy(tmp, LNG(IconText));
-							keyboard(tmp, 36);
-							if (genFixPath(path, tmp1) < 0) {
-								snprintf(msg0, sizeof(msg0), LNG(Browser_Conversion), path);
-								goto DoneIcon;
-							}
-							strcat(tmp1, "icon.icn");
-							if ((ret = genOpen(tmp1, FIO_O_RDONLY)) >= 0) {  //if old "icon.icn" file exists
-								genClose(ret);
-							sprintf(msg1,
-							        "\n\"icon.icn\" %s.\n\n%s ?", LNG(file_alredy_exists),
-							        LNG(Do_you_wish_to_overwrite_it));
-							if (ynDialog(msg1) < 0)
-								goto DoneIcon;
-							genRemove(tmp1);
-						}
-						make_icon(tmp, tmp1);
-					DoneIcon:
-						strcpy(tmp, tmp1);  //Dummy code to make 'goto DoneIcon' legal for gcc
-					}                       //ends NEWICON
-					else if ((ret == MOUNTVMC0) || (ret == MOUNTVMC1)) {
-						i = ret - MOUNTVMC0;
-						sprintf(tmp, "vmc%d:", i);
-						if (vmcMounted[i]) {
-							if ((j = vmc_PartyIndex[i]) >= 0) {
-								vmc_PartyIndex[i] = -1;
-								if (j != vmc_PartyIndex[1 ^ i])
-									Party_vmcIndex[j] = -1;
-							}
-							if (saveVmcSlot(tmp) >= 0)
-								saveVmcUnmount(i);
-							else
-								fileXioUmount(tmp);
-							vmcMounted[i] = 0;
-						}
-						j = genFixPath(path, tmp1);
-						if (j < 0) {
-							sprintf(msg1, "\n'%s vmc%d:' for \"%s\"\nResult=%d",
-							        LNG(Mount), i, path, j);
-							(void)ynDialog(msg1);
-							browser_pushed = FALSE;
-							continue;
-						}
-						strcpy(tmp2, tmp1);
-#if defined(ETH) || defined(UDPFS)
-						if (!strncmp(path, "host:", 5) || !strncmp(path, "udpfs:", 6)) {
-							makeHostPath(tmp2, tmp1);
-						}
-#endif
-						strcat(tmp2, files[browser_sel].name);
-						/* genFixPath may reset the IOP while lazy-loading storage stacks. */
-						x = saveVmcMount(i, tmp2);
-						if (x == 0) {
-							if (!load_vmcman())
-								x = get_vmcman_last_error();
-							else
-								x = fileXioMount(tmp, tmp2, FIO_MT_RDWR);
-						}
-						if (x >= 0) {
-							if ((j >= 0) && (j < MOUNT_LIMIT)) {
-								vmc_PartyIndex[i] = j;
-								Party_vmcIndex[j] = i;
-							}
-							vmcMounted[i] = 1;
-							snprintf(path, sizeof(path), "%.*s/", (int)sizeof(path) - 2, tmp);
+						} else {
+							snprintf(path, sizeof(path), "vmc%d:/", slot);
 							browser_cd = TRUE;
 							cnfmode = NON_CNF;
 							strcpy(ext, cnfmode_extL[cnfmode]);
-						} else {
-							sprintf(msg1, "\n'%s vmc%d:' for \"%s\"\nResult=%d",
-							        LNG(Mount), i, tmp2, x);
-							(void)ynDialog(msg1);
 						}
-					}  //ends MOUNTVMCx
-					else if (ret == OPEN_TEXTEDITOR) {
+					} else if (ret == OPEN_TEXTEDITOR) {
 						if (filerConfirmExploitModify(path, &files[browser_sel]) > 0) {
-							snprintf(tmp1, sizeof(tmp1), "%s%s", path, files[browser_sel].name);
+							if (!browserEntryPath(tmp1, path, files[browser_sel].name, FALSE, msg0))
+								continue;
 							ret = TextEditor(tmp1);
 							strcpy(cursorEntry, files[browser_sel].name);
 							browser_pushed = FALSE;
@@ -1624,7 +1635,8 @@ int getFilePath(char *out, int cnfmode)
 							browser_pushed = FALSE;
 					}  //ends OPEN_TEXTEDITOR
 					else if (ret == LAUNCH_ELF_ARGS) {
-						snprintf(tmp1, sizeof(tmp1), "%s%s", path, files[browser_sel].name);
+						if (!browserEntryPath(tmp1, path, files[browser_sel].name, FALSE, msg0))
+							continue;
 						if (LaunchArgsLoadFromFile(tmp1, msg0, sizeof(msg0)) > 0) {
 							strcpy(cursorEntry, files[browser_sel].name);
 							browser_repos = TRUE;
@@ -1655,7 +1667,7 @@ int getFilePath(char *out, int cnfmode)
 				}
 				   //R1 menu handling is completed above
 			} else if ((!swapKeys && new_pad & PAD_CROSS) || (swapKeys && new_pad & PAD_CIRCLE)) {
-				if (browser_sel != 0 && strcmp(files[browser_sel].name, ".") && strcmp(files[browser_sel].name, "..") && path[0] != 0 && (!isHddRootPath(path) && strcmp(path, "dvr_hdd0:/"))) {
+				if (browser_sel != 0 && strcmp(files[browser_sel].name, ".") && strcmp(files[browser_sel].name, "..") && path[0] != 0 && !isPartitionListPath(path)) {
 					if (marks[browser_sel]) {
 						marks[browser_sel] = FALSE;
 						nmarks--;
@@ -1669,7 +1681,7 @@ int getFilePath(char *out, int cnfmode)
 					browser_sel = 0;
 				skipRootSpacerSelection(path, files, browser_nfiles, &browser_sel, 1);
 			} else if (new_pad & PAD_SQUARE) {
-				if (path[0] != 0 && (!isHddRootPath(path) && strcmp(path, "dvr_hdd0:/"))) {
+				if (path[0] != 0 && !isPartitionListPath(path)) {
 					for (i = 1; i < browser_nfiles; i++) {
 						if (marks[i]) {
 							marks[i] = FALSE;
@@ -1894,12 +1906,12 @@ int getFilePath(char *out, int cnfmode)
 					printXY(getRootDeviceDescription(files[top + i].name),
 					        x + 4 + details_column * FONT_WIDTH, y, color, TRUE, 0);
 				} else if (fileShowDetails() && strcmp(path, setting->Misc)) {
-					//					unsigned int size = files[top+i].stats.fileSizeByte;
 					u64 size = ((u64)files[top + i].stats.Reserve2 << 32) | files[top + i].stats.FileSizeByte;
 					int scale = 0;  //0==Bytes, 1==KBytes, 2==MBytes, 3==GB
-					char scale_s[6] = " KMGTP";
+					static const char scale_s[] = " KMGTP";
 					char timestamp_text[32];
-					PS2TIME timestamp = *(PS2TIME *)&files[top + i].stats._Modify;
+					PS2TIME timestamp;
+					memcpy(&timestamp, &files[top + i].stats._Modify, sizeof(timestamp));
 
 					if (!size_valid)
 						size = 0;
@@ -2073,121 +2085,59 @@ int getFilePath(char *out, int cnfmode)
 //--------------------------------------------------------------
 static void submenu_func_GetSize(char *mess, char *path, FILEINFO *files)
 {
-	u64 size;
-	u64 entry_size;
-	int ret, i, text_pos, text_inc, sel = -1;
-	char filepath[MAX_PATH];
-
-	/*
-	int test;
-	iox_stat_t stats;
-	PS2TIME *time;
-*/
+	u64 size = 0;
+	int sel = -1;
+	int first = nmarks ? 0 : browser_sel;
+	int end = nmarks ? browser_nfiles : browser_sel + 1;
 
 	drawMsg(LNG(Checking_Size));
-	if (nmarks == 0) {
-		size = getFileSize(path, &files[browser_sel]);
-		sel = browser_sel;  //for stat checking
-		if ((size != (u64)-1) && (files[browser_sel].stats.AttrFile & sceMcFileAttrSubdir)) {
-			files[browser_sel].stats.FileSizeByte = (u32)size;
-			files[browser_sel].stats.Reserve2 = (u32)(size >> 32);
+	browser_pushed = FALSE;
+	for (int i = first; i < end; i++) {
+		if (nmarks && !marks[i])
+			continue;
+		u64 entry = getFileSize(path, &files[i]);
+		if (entry == (u64)-1) {
+			snprintf(mess, MAX_PATH, "%s", LNG(Size_test_Failed));
+			return;
 		}
-	} else {
-		for (i = size = 0; i < browser_nfiles; i++) {
-			if (marks[i]) {
-				entry_size = getFileSize(path, &files[i]);
-				if (entry_size == (u64)-1) {
-					size = (u64)-1;
-					break;
-				}
-				size += entry_size;
-				if (files[i].stats.AttrFile & sceMcFileAttrSubdir) {
-					files[i].stats.FileSizeByte = (u32)entry_size;
-					files[i].stats.Reserve2 = (u32)(entry_size >> 32);
-				}
-				sel = i;  //for stat checking
-			}
+		if (files[i].stats.AttrFile & sceMcFileAttrSubdir) {
+			files[i].stats.FileSizeByte = (u32)entry;
+			files[i].stats.Reserve2 = (u32)(entry >> 32);
 		}
-	}
-	DPRINTF("size result = %llu\r\n", (unsigned long long)size);
-	if (size == (u64)-1) {
-		strcpy(mess, LNG(Size_test_Failed));
-		text_pos = strlen(mess);
-	} else {
-		text_pos = 0;
-		if (size >= 1024 * 1024)
-			sprintf(mess, "%s = %.1fMB%n", LNG(SIZE), (double)size / 1024 / 1024, &text_inc);
-		else if (size >= 1024)
-			sprintf(mess, "%s = %.1fKB%n", LNG(SIZE), (double)size / 1024, &text_inc);
-		else
-			sprintf(mess, "%s = %lluB%n", LNG(SIZE), (unsigned long long)size, &text_inc);
-		text_pos += text_inc;
+		size += entry;
+		sel = i;
 	}
 
-	//----- Comment out this section to skip attributes entirely -----
-	if ((nmarks < 2) && (sel >= 0)) {
+	if (size >= 1024 * 1024)
+		snprintf(mess, MAX_PATH, "%s = %.1fMB", LNG(SIZE), (double)size / 1024 / 1024);
+	else if (size >= 1024)
+		snprintf(mess, MAX_PATH, "%s = %.1fKB", LNG(SIZE), (double)size / 1024);
+	else
+		snprintf(mess, MAX_PATH, "%s = %lluB", LNG(SIZE), (unsigned long long)size);
+
+	if (nmarks < 2 && sel >= 0) {
 		PS2TIME timestamp;
-		char timestamp_text[32];
-		int use_12h;
-		int date_format;
+		char timestamp_text[32], card[64] = "";
+		int use_12h, date_format, ret;
+		size_t used = strlen(mess);
 
-		sprintf(filepath, "%s%s", path, files[sel].name);
-		//----- Start of section for debug display of attributes -----
-		/*
-		printf("path =\"%s\"\r\n", path);
-		printf("file =\"%s\"\r\n", files[sel].name);
-		if	(!strncmp(filepath, "host:/", 6))
-			makeHostPath(filepath, filepath);
-		test = fileXioGetStat(filepath, &stats);
-		printf("test = %d\r\n", test);
-		printf("mode = %08X\r\n", stats.mode);
-		printf("attr = %08X\r\n", stats.attr);
-		printf("size = %08X\r\n", stats.size);
-		time = (PS2TIME *) stats.ctime;
-		printf("ctime = %04d.%02d.%02d %02d:%02d:%02d.%02d\r\n",
-			time->year,time->month,time->day,
-			time->hour,time->min,time->sec,time->unknown);
-		time = (PS2TIME *) stats.atime;
-		printf("atime = %04d.%02d.%02d %02d:%02d:%02d.%02d\r\n",
-			time->year,time->month,time->day,
-			time->hour,time->min,time->sec,time->unknown);
-		time = (PS2TIME *) stats.mtime;
-		printf("mtime = %04d.%02d.%02d %02d:%02d:%02d.%02d\r\n",
-			time->year,time->month,time->day,
-			time->hour,time->min,time->sec,time->unknown);
-*/
-		//----- End of section for debug display of attributes -----
-		timestamp = *(PS2TIME *)&files[sel].stats._Modify;
+		memcpy(&timestamp, &files[sel].stats._Modify, sizeof(timestamp));
 		menuTitleGetClockFormat(&use_12h, &date_format);
 		formatBrowserTimestamp(timestamp_text, sizeof(timestamp_text), &timestamp, use_12h, date_format);
-		sprintf(mess + text_pos, " m=%04X %s%n", files[sel].stats.AttrFile, timestamp_text, &text_inc);
-		text_pos += text_inc;
 		if (!strncmp(path, "mc", 2)) {
 			mcGetInfo(path[2] - '0', 0, &mctype_PSx, NULL, NULL);
 			mcSync(0, NULL, &ret);
-			sprintf(mess + text_pos, " %s=%d%n", LNG(mctype), mctype_PSx, &text_inc);
-			text_pos += text_inc;
+			snprintf(card, sizeof(card), " %s=%d", LNG(mctype), mctype_PSx);
 #ifdef XFROM
 		} else if (!strncmp(path, "xfrom", 5)) {
 			xfromGetInfo(0, 0, &mctype_PSx, NULL, NULL);
 			xfromSync(0, NULL, &ret);
-			sprintf(mess + text_pos, " %s=%d%n", LNG(mctype), mctype_PSx, &text_inc);
-			text_pos += text_inc;
+			snprintf(card, sizeof(card), " %s=%d", LNG(mctype), mctype_PSx);
 #endif
 		}
-		//sprintf(mess+text_pos, " mcTsz=%d%n", files[sel].stats.fileSizeByte, &text_inc);
-		u64 size = ((u64)files[sel].stats.Reserve2 << 32) | files[sel].stats.FileSizeByte;
-		//Max length is 20 characters+NULL
-		char sizeC[21] = {0};
-		char *sizeP = &sizeC[21];
-		do {
-			*(--sizeP) = '0' + (size % 10);
-		} while (size /= 10);
-		sprintf(mess + text_pos, " mcTsz=%s%n", sizeP, &text_inc);
-		text_pos += text_inc;
+		snprintf(mess + used, MAX_PATH - used, " m=%04X %s%s mcTsz=%llu",
+		         files[sel].stats.AttrFile, timestamp_text, card, (unsigned long long)size);
 	}
-	//----- End of sections that show attributes -----
-	browser_pushed = FALSE;
 }
 //------------------------------
 //endfunc submenu_func_GetSize

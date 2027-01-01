@@ -666,7 +666,9 @@ void saveConfigToPath(char *mainMsg, char *CNF, const char *target_path)
 	fd = ret < 0 ? ret : genOpen(cnf_path, FIO_O_CREAT | FIO_O_WRONLY | FIO_O_TRUNC);
 	if (fd < 0) {
 		if (target_path != NULL) {
-			snprintf(mainMsg, MAX_PATH, "%s (%d) %s", LNG(Failed_To_Save), fd, c);
+			int prefix = snprintf(mainMsg, MAX_PATH, "%s (%d) ", LNG(Failed_To_Save), fd);
+			if (prefix >= 0 && prefix < MAX_PATH)
+				snprintf(mainMsg + prefix, MAX_PATH - prefix, "%.*s", MAX_PATH - prefix - 1, c);
 			return;
 		}
 		sprintf(c, "mc%d:/SYS-CONF", getLaunchMcPort());
@@ -686,7 +688,8 @@ void saveConfigToPath(char *mainMsg, char *CNF, const char *target_path)
 	ret = genWrite(fd, tmp, CNF_size);
 	if (genClose(fd) >= 0 && ret == CNF_size) {
 		snprintf(LoadedConfigPath, sizeof(LoadedConfigPath), "%s", c);
-		snprintf(mainMsg, MAX_PATH, "%s (%s)", LNG(Saved_Config), c);
+		snprintf(mainMsg, MAX_PATH, "%s (%.*s)", LNG(Saved_Config),
+		         statusPathWidth(LNG(Saved_Config), sizeof(" ()")), c);
 	} else
 		sprintf(mainMsg, "%s (%s)", LNG(Failed_writing), CNF);
 }
@@ -1232,7 +1235,7 @@ int configSaveTargetPrompt(const char *save_override_path, const char *save_cwd_
 	int option_count;
 	int sel;
 	int default_sel;
-	int event, post_event;
+	int event, post_event = 0;
 	int i;
 	int ret;
 	int tw;

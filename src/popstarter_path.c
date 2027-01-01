@@ -17,15 +17,6 @@ int addPopstarterCandidate(POPSTARTER_CANDIDATE_LIST *candidates, const char *pa
 	return 1;
 }
 
-int isHddDevicePath(const char *path)
-{
-	return (path != NULL &&
-	        !strncmp(path, "hdd", 3) &&
-	        path[3] >= '0' && path[3] <= '9' &&
-	        path[4] == ':' &&
-	        path[5] == '/');
-}
-
 static const char *findHddPfsSeparator(const char *path)
 {
 	const char *p;
@@ -99,7 +90,7 @@ int splitPopstarterHddLaunchPath(const char *path, char *hdd_device, size_t hdd_
 	    partition == NULL || partition_size == 0 || subpath == NULL)
 		return POPSTARTER_ERR_UNSUPPORTED_PATH;
 
-	if (isHddDevicePath(path)) {
+	if (isHddBrowserPath(path)) {
 		memcpy(hdd_device, path, 5);
 		hdd_device[5] = '\0';
 		partition_start = path + 6;
@@ -119,14 +110,6 @@ int splitPopstarterHddLaunchPath(const char *path, char *hdd_device, size_t hdd_
 		return POPSTARTER_OK;
 
 	return 0;
-}
-
-int isHddPartyPath(const char *party)
-{
-	return (party != NULL &&
-	        !strncmp(party, "hdd", 3) &&
-	        party[3] >= '0' && party[3] <= '9' &&
-	        party[4] == ':');
 }
 
 static int splitDevicePath(const char *path, char *device, size_t device_size, const char **suffix)

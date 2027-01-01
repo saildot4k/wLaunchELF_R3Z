@@ -57,6 +57,9 @@ EE_CFLAGS := -mgpopt -G10240 -G0 -DNEWLIB_PORT_AWARE -D_EE
 
 ifneq ($(DEBUG), 0)
     EE_CFLAGS += -DULE_DEBUG_BUILD
+else
+    # PS2SDK applies EE_OPTFLAGS when compiling and linking the main ELF.
+    EE_OPTFLAGS ?= -Os -flto
 endif
 
 # Locate bin2s across old/new PS2SDK layouts and PATH.
@@ -396,14 +399,14 @@ info2:
 $(EE_OBJS_DIR)lang.o: $(wildcard Lang/*.LNG)
 $(EE_OBJS_DIR)hdd.o: include/hdd_system_passwords.h include/hdd_format.h
 
-$(EE_OBJS_DIR)%.o: $(EE_SRC_DIR)%.c | $(EE_OBJS_DIR)
+$(EE_OBJS_DIR)%.o: $(EE_SRC_DIR)%.c Makefile | $(EE_OBJS_DIR)
 	@echo -e "\033[1m CC  - $@\033[0m"
 	$(EE_CC) $(EE_CFLAGS) $(EE_INCS) -c $< -o $@
 
-$(EE_OBJS_DIR)libhdd.o: ee_libs/hdd/libhdd.c include/hdd_format.h | $(EE_OBJS_DIR)
+$(EE_OBJS_DIR)libhdd.o: ee_libs/hdd/libhdd.c Makefile include/hdd_format.h | $(EE_OBJS_DIR)
 	$(EE_CC) $(EE_CFLAGS) $(EE_INCS) -c $< -o $@
 
-$(EE_OBJS_DIR)libsecr.o: $(SECR_LIB_SOURCE) | $(EE_OBJS_DIR)
+$(EE_OBJS_DIR)libsecr.o: $(SECR_LIB_SOURCE) Makefile | $(EE_OBJS_DIR)
 	@echo -e "\033[1m CC  - $@\033[0m"
 	$(EE_CC) $(EE_CFLAGS) $(EE_INCS) -c $< -o $@
 
@@ -411,7 +414,7 @@ $(EE_OBJS_DIR)%.o: $(EE_ASM_DIR)%.s | $(EE_OBJS_DIR)
 	@echo -e "\033[1m ASM - $@\033[0m"
 	$(EE_AS) $(EE_ASFLAGS) $< -o $@
 
-$(EE_OBJS_DIR)%.o: $(EE_SRC_DIR)%.cpp | $(EE_OBJS_DIR)
+$(EE_OBJS_DIR)%.o: $(EE_SRC_DIR)%.cpp Makefile | $(EE_OBJS_DIR)
 	@echo -e "\033[1m CXX - $@\033[0m"
 	$(EE_CXX) $(EE_CXXFLAGS) $(EE_INCS) -c $< -o $@
 #'\033[1m \033[0m'

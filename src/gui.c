@@ -1,5 +1,12 @@
 #include "launchelf.h"
 
+// Reserve space for punctuation and the terminator before clipping a displayed path.
+int statusPathWidth(const char *label, size_t reserved)
+{
+	size_t used = strlen(label) + reserved;
+	return used < MAX_PATH ? (int)(MAX_PATH - used) : 0;
+}
+
 int ynDialog(const char *message)
 {
 	char msg[512];
@@ -8,7 +15,7 @@ int ynDialog(const char *message)
 	int i, x, len, ret;
 	int event, post_event = 0;
 
-	strcpy(msg, message);
+	snprintf(msg, sizeof(msg), "%s", message);
 
 	for (i = 0, n = 1; msg[i] != 0; i++) {
 		if (msg[i] == '\n') {
@@ -95,7 +102,7 @@ void nonDialog(char *message)
 		return;
 	}
 
-	strcpy(msg, message);
+	snprintf(msg, sizeof(msg), "%s", message);
 
 	for (i = 0, n = 1; msg[i] != 0; i++) {
 		if (msg[i] == '\n') {

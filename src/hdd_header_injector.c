@@ -384,8 +384,7 @@ int HddHeaderListSourcePartitions(const char *source_device, HddHeaderSourcePart
 			return -ENOMEM;
 		}
 
-		snprintf(partitions[count].name, sizeof(partitions[count].name), "%s", dirent.name);
-		partitions[count].name[sizeof(partitions[count].name) - 1] = '\0';
+		memcpy(partitions[count].name, dirent.name, name_len + 1);
 		count++;
 	}
 
@@ -827,7 +826,7 @@ int EditHddPartitionHeaderSystemCnf(const char *partition_name)
 	char temp_path[MAX_PATH];
 	u32 partition_sector;
 	u32 original_size;
-	u32 edited_size;
+	u32 edited_size = 0;
 	int ret;
 
 	ret = hddHeaderGetPartitionSector(partition_name, &partition_sector);

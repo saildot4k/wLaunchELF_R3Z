@@ -5,7 +5,7 @@
 #include "save_manager.h"
 #include "filer_copy.h"
 #include "filer_actions.h"
-#include "filer_shared.h"
+#include "filer_internal.h"
 #include "gui_hdd0_format.h"
 #include "init.h"
 #include "psu_functions.h"
@@ -13,20 +13,8 @@
 
 #define MC_SFI 0xFEED  //flag value used for mcSetFileInfo at MC file restoration
 
-#define MC_ATTR_norm_folder 0x8427  //Normal folder on PS2 MC
-#define MC_ATTR_norm_file 0x8497    //file (PS2/PS1) on PS2 MC
-
 #define HDD_ATTR_save_folder 0xC4A7      //PS2 save file folder on HDD __common partition
 #define HDD_ATTR_save_prot_folder 0xC4AF //PS2 protected save file folder on HDD __common partition
-
-#ifdef ULE_DEBUG_BUILD
-#ifndef FILEOP_TRACE
-#define FILEOP_TRACE 1
-#endif
-#else
-#undef FILEOP_TRACE
-#define FILEOP_TRACE 0
-#endif
 
 #define TRANSFER_ETA_UPDATE_MS 1000
 #define COPY_BUFFER_FAST_DEFAULT 0x100000
@@ -38,11 +26,6 @@ static int isMemoryCardLikePath(const char *path)
 	        || !strncmp(path, "xfrom", 5)
 #endif
 	        );
-}
-
-static int isHddRootPath(const char *path)
-{
-	return (!strncmp(path, "hdd", 3) && path[3] >= '0' && path[3] <= '9' && path[4] == ':' && path[5] == '/' && path[6] == '\0');
 }
 
 static int isHddCommonParty(const char *party)
@@ -248,7 +231,7 @@ int filerGetGameTitle(const char *path, const FILEINFO *file, unsigned char *out
 	out[0] = '\0';  //Start by making an empty result string, for failures
 
 	//Avoid title usage in browser root or partition list
-	if (path[0] == 0 || isHddRootPath(path) || !strcmp(path, "dvr_hdd0:/"))
+	if (path[0] == 0 || isPartitionListPath(path))
 		return -1;
 
 	if (!strncmp(path, "hdd", 3)) {
@@ -270,10 +253,10 @@ int filerGetGameTitle(const char *path, const FILEINFO *file, unsigned char *out
 		dir[7] = ret + '0';
 #endif
 	} else {
-		strcpy(dir, path);
-		strcat(dir, file->name);
-		if (file->stats.AttrFile & sceMcFileAttrSubdir)
-			strcat(dir, "/");
+		int n = snprintf(dir, sizeof(dir), "%s%s%s", path, file->name,
+		                 (file->stats.AttrFile & sceMcFileAttrSubdir) ? "/" : "");
+		if (n < 0 || n >= (int)sizeof(dir))
+			return -ENAMETOOLONG;
 	}
 
 	ret = -1;  //Assume that result will be failure, to simplify aborts
@@ -310,7 +293,8 @@ int filerGetGameTitle(const char *path, const FILEINFO *file, unsigned char *out
 	//Here we know that the object needing a title is a folder
 	//First try to find a valid PS2 icon.sys file inside the folder
 	strcpy(tmpdir, dir);
-	strcat(tmpdir, "icon.sys");
+	if (filerAppendPath(tmpdir, sizeof(tmpdir), "icon.sys") < 0)
+		return -ENAMETOOLONG;
 	if ((fd = genOpen(tmpdir, FIO_O_RDONLY)) >= 0) {
 		if ((size = genLseek(fd, 0, SEEK_END)) <= 0x100)
 			goto finish;
@@ -319,7 +303,8 @@ int filerGetGameTitle(const char *path, const FILEINFO *file, unsigned char *out
 	}
 	//Next try to find a valid PS1 savefile inside the folder instead
 	strcpy(tmpdir, dir);
-	strcat(tmpdir, file->name);  //PS1 save file should have same name as folder
+	if (filerAppendPath(tmpdir, sizeof(tmpdir), file->name) < 0)
+		return -ENAMETOOLONG;
 
 get_PS1_GameTitle:
 	if ((fd = genOpen(tmpdir, FIO_O_RDONLY)) < 0)

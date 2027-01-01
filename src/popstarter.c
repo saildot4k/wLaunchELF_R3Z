@@ -84,7 +84,7 @@ int LaunchPopstarterVcd(const char *path, char *message, size_t message_size)
 		show_launch_gameid = have_launch_gameid && !setting->cdrom_disable_gameid;
 	} else
 		show_launch_gameid = have_launch_gameid;
-	if (isHddDevicePath(path) || isHddPfsPath(path) || isHddPartyPath(popstarter_party))
+	if (isHddBrowserPath(path) || isHddPfsPath(path) || isHddPartyPath(popstarter_party))
 		unmountAll();
 	CleanUpForExec();
 	if (show_launch_gameid)

@@ -256,50 +256,49 @@ int filerConfirmExploitModify(const char *path, const FILEINFO *file)
 
 u64 getFileSize(const char *path, const FILEINFO *file)
 {
-	iox_stat_t stat;
-	u64 size, filesize;
+	iox_stat_t stat = {0};
 	FILEINFO files[MAX_ENTRY];
 	char dir[MAX_PATH], party[MAX_NAME];
-	int nfiles, i, ret;
+	int ret;
 
 	if (!ensurePathDeviceStackReady(path))
-		return 0;
+		return (u64)-1;
 
-	if (file->stats.AttrFile & sceMcFileAttrSubdir) {  //Folder object to size up
-		sprintf(dir, "%s%s/", path, file->name);
-		nfiles = getDir(dir, files);
-		for (i = size = 0; i < nfiles; i++) {
-			filesize = getFileSize(dir, &files[i]);  //recurse for each object in folder
-			if (filesize < 0)
-				return -1;
-			else
-				size += filesize;
+	if (file->stats.AttrFile & sceMcFileAttrSubdir) {
+		u64 size = 0;
+		int n = snprintf(dir, sizeof(dir), "%s%s/", path, file->name);
+		if (n < 0 || n >= (int)sizeof(dir))
+			return (u64)-1;
+		int nfiles = getDir(dir, files);
+		if (nfiles < 0)
+			return (u64)-1;
+		for (int i = 0; i < nfiles; i++) {
+			u64 entry = getFileSize(dir, &files[i]);
+			if (entry == (u64)-1)
+				return (u64)-1;
+			size += entry;
 		}
-	} else {  //File object to size up
-		if (!strncmp(path, "hdd", 3)) {
-			getHddParty(path, file, party, dir);
-			ret = mountParty(party);
-			if (ret < 0)
-				return 0;
-			dir[3] = ret + '0';
-#ifdef DVRP
-		} else if (!strncmp(path, "dvr_hdd", 7)) {
-			getHddDVRPParty(path, file, party, dir);
-			ret = mountDVRPParty(party);
-			if (ret < 0)
-				return 0;
-			dir[7] = ret + '0';
-#endif
-		} else
-			sprintf(dir, "%s%s", path, file->name);
-#if defined(ETH) || defined(UDPFS)
-		if (!strncmp(dir, "host:/", 6))
-			makeHostPath(dir, dir);
-#endif
-		fileXioGetStat(dir, &stat);
-		size = stat.size;
+		return size;
 	}
-	return size;
+
+	if (!strncmp(path, "hdd", 3)) {
+		if (getHddParty(path, file, party, dir) < 0 || (ret = mountParty(party)) < 0)
+			return (u64)-1;
+		dir[3] = ret + '0';
+#ifdef DVRP
+	} else if (!strncmp(path, "dvr_hdd", 7)) {
+		if (getHddDVRPParty(path, file, party, dir) < 0 || (ret = mountDVRPParty(party)) < 0)
+			return (u64)-1;
+		dir[7] = ret + '0';
+#endif
+	} else {
+		int n = snprintf(dir, sizeof(dir), "%s%s", path, file->name);
+		if (n < 0 || n >= (int)sizeof(dir))
+			return (u64)-1;
+	}
+	if (genGetStat(dir, &stat) < 0)
+		return (u64)-1;
+	return ((u64)stat.hisize << 32) | stat.size;
 }
 //------------------------------
 //endfunc getFileSize
@@ -1018,7 +1017,8 @@ static int setHddCommonFolderTimestamp(const char *path, const FILEINFO *file, c
 		return result;
 	}
 	hdddir[3] = result + '0';
-	strcat(hdddir, file->name);
+	if (filerAppendPath(hdddir, sizeof(hdddir), file->name) < 0)
+		return -ENAMETOOLONG;
 
 	memset(&stat, 0, sizeof(stat));
 	memcpy(stat.ctime, timestamp, sizeof(stat.ctime));
@@ -1526,7 +1526,6 @@ static void setSasTimestamp(sceMcStDateTime *timestamp, int category, int slot)
 static int time_manip_automatic(const char *path, int mode, char *message)
 {
 	static int indexes[MAX_ENTRY];
-	sceMcStDateTime timestamp;
 	char effective[MAX_NAME + 8];
 	char payload[MAX_NAME + 8];
 	int folder_count;
@@ -1658,6 +1657,8 @@ int delete (const char *path, const FILEINFO *file)
 	char party[MAX_NAME], dir[MAX_PATH], hdddir[MAX_PATH];
 	int nfiles, i, ret;
 
+	if (strlen(path) + strlen(file->name) + !!(file->stats.AttrFile & sceMcFileAttrSubdir) >= sizeof(dir))
+		return -ENAMETOOLONG;
 	if (!ensurePathDeviceStackReady(path))
 		return -1;
 
@@ -1745,6 +1746,9 @@ int Rename(const char *path, const FILEINFO *file, const char *name)
 
 	if (filerIsExploitProtectedPath(path, file))
 		return -EPERM;
+	if (strlen(path) + strlen(file->name) >= sizeof(oldPath) ||
+	    strlen(path) + strlen(name) >= sizeof(newPath))
+		return -ENAMETOOLONG;
 	if (saveCardType(path) == 1) {
 		sceMcTblGetDir info = file->stats;
 		iox_stat_t st;
@@ -1773,9 +1777,8 @@ int Rename(const char *path, const FILEINFO *file, const char *name)
 		ret = fileXioRename(oldPath, newPath);
 #ifdef DVRP
 	} else if (!strncmp(path, "dvr_hdd", 7)) {
-		sprintf(party, "dvr_hdd0:%s", &path[10]);
-		*strchr(party, '/') = 0;
-		sprintf(oldPath, "dvr_pfs0:%s", strchr(&path[10], '/') + 1);
+		if (getHddDVRPParty(path, NULL, party, oldPath) < 0)
+			return -1;
 		sprintf(newPath, "%s%s", oldPath, name);
 		strcat(oldPath, file->name);
 
@@ -1870,11 +1873,15 @@ int newdir(const char *path, const char *name)
 	char party[MAX_NAME], dir[MAX_PATH];
 	int ret = 0;
 
+	if (strlen(path) + strlen(name) >= sizeof(dir))
+		return -ENAMETOOLONG;
+
 	if (!ensurePathDeviceStackReady(path))
 		return -1;
 
 	if (!strncmp(path, "hdd", 3)) {
-		getHddParty(path, NULL, party, dir);
+		if (getHddParty(path, NULL, party, dir) < 0)
+			return -1;
 		ret = mountParty(party);
 		if (ret < 0)
 			return -1;
@@ -1884,7 +1891,8 @@ int newdir(const char *path, const char *name)
 		ret = fileXioMkdir(dir, fileMode);
 #ifdef DVRP
 	} else if (!strncmp(path, "dvr_hdd", 7)) {
-		getHddDVRPParty(path, NULL, party, dir);
+		if (getHddDVRPParty(path, NULL, party, dir) < 0)
+			return -1;
 		ret = mountDVRPParty(party);
 		if (ret < 0)
 			return -1;
@@ -1893,11 +1901,6 @@ int newdir(const char *path, const char *name)
 		genLimObjName(dir, 0);
 		ret = fileXioMkdir(dir, fileMode);
 #endif
-	} else if (!strncmp(path, "vmc", 3)) {
-		strcpy(dir, path);
-		strcat(dir, name);
-		genLimObjName(dir, 0);
-		ret = filerMkdirNoOverwrite(dir);
 	} else if (!strncmp(path, "mc", 2)) {
 		ensureMemoryCardPortAccessible(path[2] - '0');
 		sprintf(dir, "%s%s", path + 4, name);
@@ -1916,13 +1919,6 @@ int newdir(const char *path, const char *name)
 		xfromSync(0, NULL, &ret);
 		if (ret == -4)
 			ret = -EEXIST;  //return fileXio error code for pre-existing folder
-#endif
-#if defined(ETH) || defined(UDPFS)
-	} else if (!strncmp(path, "host", 4) || !strncmp(path, "udpfs", 5)) {
-		strcpy(dir, path);
-		strcat(dir, name);
-		genLimObjName(dir, 0);
-		ret = filerMkdirNoOverwrite(dir);
 #endif
 	} else {  //For all other devices
 		strcpy(dir, path);

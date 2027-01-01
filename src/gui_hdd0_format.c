@@ -1,75 +1,56 @@
 #include "gui_hdd0_format.h"
 
-static int getHddDeviceFromPath(const char *path, char *device)
+// Browser paths include a slash before the partition. Mount names omit it.
+// The caller supplies MAX_NAME bytes for party and MAX_PATH bytes for dir.
+static int splitPartitionPath(const char *path, const FILEINFO *file, char *party, char *dir, int dvr)
 {
-	if (strncmp(path, "hdd", 3) || path[3] < '0' || path[3] > '9' || path[4] != ':' || path[5] != '/')
-		return -1;
+	char fullpath[MAX_PATH], mount[MAX_NAME];
+	const size_t prefix = dvr ? sizeof("dvr_hdd0:") - 1 : sizeof("hdd0:") - 1;
+	const char *partition, *suffix;
+	size_t length;
+	int unit = 0;
 
-	if (device != NULL) {
-		memcpy(device, path, 5);
-		device[5] = '\0';
+	if (!path || (dvr ? strncmp(path, "dvr_hdd0:/", 10) != 0 : !isHddBrowserPath(path)))
+		return -EINVAL;
+	if (file) {
+		int n = snprintf(fullpath, sizeof(fullpath), "%s%s%s", path, file->name,
+		                 (file->stats.AttrFile & sceMcFileAttrSubdir) ? "/" : "");
+		if (n < 0 || n >= (int)sizeof(fullpath))
+			return -ENAMETOOLONG;
+		path = fullpath;
+	} else if (strlen(path) >= MAX_PATH)
+		return -ENAMETOOLONG;
+
+	partition = path + prefix + 1;
+	length = strcspn(partition, "/");
+	if (length == 0)
+		return -EINVAL;
+	if (length > MAX_PART_NAME)
+		return -ENAMETOOLONG;
+
+	memcpy(mount, path, prefix);
+	memcpy(mount + prefix, partition, length);
+	mount[prefix + length] = '\0';
+	if (dvr) {
+		unit = getDVRPPartyMountIndex(mount);
+		if (unit < 0)
+			return -EINVAL;
+	}
+	if (party)
+		strcpy(party, mount);
+	if (dir) {
+		suffix = partition + length;
+		snprintf(dir, MAX_PATH, "%s%d:%s", dvr ? "dvr_pfs" : "pfs", unit, *suffix ? suffix : "/");
 	}
 	return 0;
 }
 
 int getHddParty(const char *path, const FILEINFO *file, char *party, char *dir)
 {
-	char fullpath[MAX_PATH], device[6], *p, *party_start;
-
-	if (getHddDeviceFromPath(path, device) < 0)
-		return -1;
-
-	strcpy(fullpath, path);
-	if (file != NULL) {
-		strcat(fullpath, file->name);
-		if (file->stats.AttrFile & sceMcFileAttrSubdir)
-			strcat(fullpath, "/");
-	}
-	if ((p = strchr(&fullpath[6], '/')) == NULL)
-		p = &fullpath[strlen(fullpath)];
-	party_start = &fullpath[6];
-
-	if (party != NULL) {
-		/* Keep party form as "hddN:partition" (no slash after colon). */
-		snprintf(party, MAX_NAME, "%s%.*s", device, (int)(p - party_start), party_start);
-	}
-	if (dir != NULL)
-		snprintf(dir, MAX_PATH, "pfs0:%s", p);
-
-	return 0;
+	return splitPartitionPath(path, file, party, dir, 0);
 }
 
 int getHddDVRPParty(const char *path, const FILEINFO *file, char *party, char *dir)
 {
-	char fullpath[MAX_PATH], *p, *party_start;
-
-	if (strncmp(path, "dvr_hdd", 7))
-		return -1;
-
-	strcpy(fullpath, path);
-	if (file != NULL) {
-		strcat(fullpath, file->name);
-		if (file->stats.AttrFile & sceMcFileAttrSubdir)
-			strcat(fullpath, "/");
-	}
-	if ((p = strchr(&fullpath[10], '/')) == NULL)
-		p = &fullpath[strlen(fullpath)];
-	party_start = &fullpath[10];
-
-	if (party != NULL) {
-		/* Keep party form as "dvr_hdd0:partition" (no slash after colon). */
-		snprintf(party, MAX_NAME, "dvr_hdd0:%.*s", (int)(p - party_start), party_start);
-	}
-	if (dir != NULL) {
-		char party_buf[MAX_NAME];
-		int pfs_ix;
-
-		snprintf(party_buf, sizeof(party_buf), "dvr_hdd0:%.*s", (int)(p - party_start), party_start);
-		pfs_ix = getDVRPPartyMountIndex(party_buf);
-		if (pfs_ix < 0)
-			pfs_ix = 0;
-		snprintf(dir, MAX_PATH, "dvr_pfs%d:%s", pfs_ix, p);
-	}
-
-	return 0;
+	return splitPartitionPath(path, file, party, dir, 1);
 }

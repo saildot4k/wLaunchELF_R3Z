@@ -89,7 +89,6 @@ static inline int fileShowDetails(void)
 extern char cnfmode_extU[CNFMODE_CNT][4];
 extern char cnfmode_extL[CNFMODE_CNT][4];
 extern char clipPath[MAX_PATH];
-extern char LastDir[MAX_NAME];
 extern char marks[MAX_ENTRY];
 extern FILEINFO clipFiles[MAX_ENTRY];
 
@@ -99,6 +98,17 @@ extern int host_elflist;
 #ifdef UDPFS
 extern int udpfs_dir_open_failed;
 #endif
+
+// Append an exact path component. Leave the destination unchanged on failure.
+static inline int filerAppendPath(char *path, size_t capacity, const char *suffix)
+{
+	size_t used = strlen(path);
+	size_t length = strlen(suffix);
+	if (used >= capacity || length >= capacity - used)
+		return -ENAMETOOLONG;
+	memcpy(path + used, suffix, length + 1);
+	return 0;
+}
 
 int getDir(const char *path, FILEINFO *info);
 int pollRootMemoryCardDevices(void);

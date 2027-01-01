@@ -3,12 +3,12 @@
 //--------------------------------------------------------------
 #include "launchelf.h"
 #include "init.h"
+#include "gui_hdd0_format.h"
 #include <elf.h>
 #ifdef XFROM
 #include <libsecr.h>
 #endif
 
-#define MAX_PATH 1025
 #define MBR_PAYLOAD_LOAD_ADDR 0x01000000
 
 extern u8 loader_elf[];
@@ -345,16 +345,6 @@ static int parseUsbMassPathUnit(const char *path, const char *prefix, int prefix
 	return 0;
 }
 
-static int isHddPartyPath(const char *path)
-{
-	return (path != NULL && !strncmp(path, "hdd", 3) && path[3] >= '0' && path[3] <= '9' && path[4] == ':');
-}
-
-static int isHddBrowserPath(const char *path)
-{
-	return (isHddPartyPath(path) && path[5] == '/');
-}
-
 static int isExplicitHddHandoffPath(const char *path)
 {
 	return (path != NULL && (isHddBrowserPath(path) || !strncmp(path, "uLE:", 4)));
@@ -440,19 +430,18 @@ int checkELFheader(char *path)
 	if (path == NULL || path[0] == '\0')
 		return -1;
 
-	strcpy(fullpath, path);
-	if (!strncmp(fullpath, "cdfs", 4))
+	if (!strncmp(path, "cdfs", 4))
 		loadCdModules();
 #ifdef MMCE
-	if (!strncmp(fullpath, "mmce", 4))
+	if (!strncmp(path, "mmce", 4))
 		loadMmceModules();
 #endif
 #ifdef MX4SIO
-	if (!strncmp(fullpath, "mx4sio", 6) && !mx4sio_driver_running && !loadMx4sioModules())
-		goto error;
+	if (!strncmp(path, "mx4sio", 6) && !mx4sio_driver_running && !loadMx4sioModules())
+		return -1;
 #endif
 #ifdef EXFAT
-	if (!strncmp(fullpath, "ata", 3))
+	if (!strncmp(path, "ata", 3))
 		loadAtaModules();
 #endif
 
@@ -472,8 +461,9 @@ int checkELFheader(char *path)
 	}
 
 	/* 3) Try generic fixed path (includes HDD partition mount/translation). */
+	fullpath[0] = '\0';
 	ret = genFixPath(path, fullpath);
-	if ((ret >= -99) && strcmp(fullpath, path)) {
+	if (ret >= -99 && fullpath[0] && strcmp(fullpath, path)) {
 		kind = tryCheckExecPath(fullpath, &opened_any);
 		if (kind > 0)
 			return kind;
@@ -502,8 +492,7 @@ int checkELFheader(char *path)
 			return fallback_kind;
 	}
 
-error:
-	return -1;  //return -1 for failed check
+	return -1;
 }
 //------------------------------
 //End of func:  int checkELFheader(const char *path)

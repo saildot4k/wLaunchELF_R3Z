@@ -6,13 +6,9 @@
 #include "filer_copy.h"
 #include "gui_hdd0_format.h"
 #include "gui_sort.h"
-#include "filer_shared.h"
 #include "filer_internal.h"
 #include "init.h"
 #include "main_startup.h"
-
-#define MC_ATTR_norm_folder 0x8427  //Normal folder on PS2 MC
-#define MC_ATTR_norm_file 0x8497    //file (PS2/PS1) on PS2 MC
 
 static int getHideHddMode(void)
 {
@@ -28,17 +24,19 @@ static int getHideHddMode(void)
 }
 
 static const unsigned char hide_hdd_unit_masks[HIDE_HDD_COUNT] = {0, 2, 3, 0, 0, 2, 3};
-static const unsigned char hide_ata_unit_masks[HIDE_HDD_COUNT] = {0, 0, 0, 2, 3, 2, 3};
 
 static int shouldShowHddDevice(int unit)
 {
 	return (unit >= 0 && unit < 2 && !(hide_hdd_unit_masks[getHideHddMode()] & (1 << unit)));
 }
 
+#ifdef EXFAT
 static int shouldShowAtaDevice(int unit)
 {
+	static const unsigned char hide_ata_unit_masks[HIDE_HDD_COUNT] = {0, 0, 0, 2, 3, 2, 3};
 	return (unit >= 0 && unit < 2 && !(hide_ata_unit_masks[getHideHddMode()] & (1 << unit)));
 }
+#endif
 
 static void clearMcTable(sceMcTblGetDir *mcT)
 {
@@ -84,18 +82,9 @@ static int hddNparties[2] = {0, 0};
 #ifdef DVRP
 static char dvrParties[MAX_PARTITIONS][MAX_PART_NAME + 1];
 #endif
-char clipPath[MAX_PATH], LastDir[MAX_NAME], marks[MAX_ENTRY];
+char clipPath[MAX_PATH], LastDir[MAX_PATH], marks[MAX_ENTRY];
 FILEINFO clipFiles[MAX_ENTRY];
 int fileMode = FIO_S_IRUSR | FIO_S_IWUSR | FIO_S_IXUSR | FIO_S_IRGRP | FIO_S_IWGRP | FIO_S_IXGRP | FIO_S_IROTH | FIO_S_IWOTH | FIO_S_IXOTH;
-
-#ifdef ULE_DEBUG_BUILD
-#ifndef FILEOP_TRACE
-#define FILEOP_TRACE 1
-#endif
-#else
-#undef FILEOP_TRACE
-#define FILEOP_TRACE 0
-#endif
 
 char cnfmode_extU[CNFMODE_CNT][4] = {
     "*",    // cnfmode FALSE
@@ -478,7 +467,7 @@ exit:
 //--------------------------------------------------------------
 static int getHddDeviceFromPath(const char *path, char *device)
 {
-	if (strncmp(path, "hdd", 3) || path[3] < '0' || path[3] > '9' || path[4] != ':')
+	if (!isHddPartyPath(path))
 		return -1;
 
 	if (device != NULL) {
@@ -486,11 +475,6 @@ static int getHddDeviceFromPath(const char *path, char *device)
 		device[5] = '\0';
 	}
 	return 0;
-}
-
-static int isHddRootPath(const char *path)
-{
-	return (getHddDeviceFromPath(path, NULL) >= 0 && path[5] == '/' && path[6] == '\0');
 }
 
 static int isAtaPath(const char *path)
@@ -650,14 +634,17 @@ void invalidatePartitionCaches(void)
 //--------------------------------------------------------------
 int genFixPath(const char *inp_path, char *gen_path)
 {
-	char uLE_path[MAX_PATH], loc_path[MAX_PATH], ata_path[MAX_PATH], hdd_device[6], party[MAX_NAME], *p;
+	char uLE_path[MAX_PATH], ata_path[MAX_PATH], hdd_device[6], party[MAX_NAME];
 	const char *canonical_path;
 	char *pathSep;
 	int part_ix, hdd_unit;
 
 	part_ix = 99;  //Assume valid non-HDD path
-	if (!uLE_related(uLE_path, inp_path))
-		part_ix = -99;           //Assume invalid uLE_related path
+	if (!uLE_related(uLE_path, inp_path)) {
+		if (!uLE_path[0])
+			return -ENAMETOOLONG;
+		part_ix = -99;
+	}
 	strcpy(gen_path, uLE_path);  //Assume no path patching needed
 	pathSep = strchr(uLE_path, '/');
 
@@ -741,19 +728,8 @@ int genFixPath(const char *inp_path, char *gen_path)
 			genLimObjName(gen_path, 0);
 			return part_ix;
 		}
-		//Get path on HDD unit, LaunchELF's format (e.g. hdd0:/partition/path/to/file)
-		strcpy(loc_path, uLE_path + 6);
-		if ((p = strchr(loc_path, '/')) != NULL) {
-			//Extract path to file within partition. Make a new path, relative to the filesystem root.
-			//hddN:/partition/path/to/file becomes pfs0:/path/to/file.
-			sprintf(gen_path, "pfs0:%s", p);
-			*p = 0;  //null-terminate the block device path (hddN:/partition).
-		} else {
-			//Otherwise, default to /
-			strcpy(gen_path, "pfs0:/");
-		}
-		//Generate standard path to the block device (i.e. hddN:/partition results in hddN:partition)
-		sprintf(party, "%s%s", hdd_device, loc_path);
+		if (getHddParty(uLE_path, NULL, party, gen_path) < 0)
+			return -1;
 		if (hddNparties[hdd_unit] == 0) {
 			//No partitions recognized? Load modules & populate partition list.
 			loadHddModules();
@@ -769,13 +745,12 @@ int genFixPath(const char *inp_path, char *gen_path)
 		if (!strncmp(uLE_path, "dvr_hdd0:/", 10)) {
 			// DVRFILE exposes fixed PFS units. A device root or unknown
 			// partition must never fall through to the first volume.
-			if (getHddDVRPParty(uLE_path, NULL, party, NULL) < 0)
+			if (getHddDVRPParty(uLE_path, NULL, party, gen_path) < 0)
 				return -1;
 			part_ix = mountDVRPParty(party);
 			if (part_ix < 0)
 				return -1;
-			p = strchr(uLE_path + 10, '/');
-			snprintf(gen_path, MAX_PATH, "dvr_pfs%d:%s", part_ix, p ? p : "/");
+			gen_path[7] = '0' + part_ix;
 		} else if (strncmp(uLE_path, "dvr_pfs0:", 9) && strncmp(uLE_path, "dvr_pfs1:", 9)) {
 			return -1;
 		}
@@ -874,7 +849,8 @@ int readHDD(const char *path, FILEINFO *info, int max)
 		return hddNparties[hdd_unit];
 	}
 
-	getHddParty(path, NULL, party, dir);
+	if (getHddParty(path, NULL, party, dir) < 0)
+		return 0;
 	ret = mountParty(party);
 	if (ret < 0)
 		return 0;
@@ -939,7 +915,8 @@ int readHDDDVRP(const char *path, FILEINFO *info, int max)
 		return ndvrpparties;
 	}
 
-	getHddDVRPParty(path, NULL, party, dir);
+	if (getHddDVRPParty(path, NULL, party, dir) < 0)
+		return 0;
 	ret = mountDVRPParty(party);
 	if (ret < 0)
 		return 0;
@@ -1905,7 +1882,7 @@ int setFileList(const char *path, const char *ext, FILEINFO *files, int cnfmode)
 					files[i].title[0] = 0;
 			}
 		}
-		if (isHddRootPath(path) || !strcmp(path, "dvr_hdd0:/"))
+		if (isPartitionListPath(path))
 			vfreeSpace = FALSE;
 		else if (nfiles > 1)
 			sort(&files[1], 0, nfiles - 2);
