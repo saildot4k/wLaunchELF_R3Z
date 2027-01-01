@@ -982,18 +982,27 @@ static void loadBasicModules(void)
 //---------------------------------------------------------------------------
 void ensureCoreIoStackReady(void)
 {
+#ifdef FTP_SERVER
+	const int ftp = ftpSessionActive();
+#else
+	const int ftp = 0;
+#endif
+
 	loadBasicModules();
 
 	if (!have_filexio_ready) {
 		fileXioInit();
-		// fileXio frees the old buffer first. Recreate its 16 KiB default
-		// if neither larger size fits. PS2FTPD has its own IOP data buffer.
-		static const int sizes[] = {128 * 1024, 64 * 1024, 16 * 1024};
-		for (unsigned int i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
-			int ret = fileXioSetRWBufferSize(sizes[i]);
-			DPRINTF(" [FILEXIO_RWB]: size=%d ret=%d\n", sizes[i], ret);
-			if (ret >= 0)
-				break;
+		// PS2FTPD uses its own IOP buffer. Leave room for BDM's 128 KiB
+		// cache per disk, including USB devices that register after startup.
+		if (!ftp) {
+			// fileXio frees the old buffer before trying the new size.
+			static const int sizes[] = {128 * 1024, 64 * 1024, 16 * 1024};
+			for (unsigned int i = 0; i < sizeof(sizes) / sizeof(sizes[0]); i++) {
+				int ret = fileXioSetRWBufferSize(sizes[i]);
+				DPRINTF(" [FILEXIO_RWB]: size=%d ret=%d\n", sizes[i], ret);
+				if (ret >= 0)
+					break;
+			}
 		}
 		have_filexio_ready = 1;
 		// Restore the DESR button once per IOP reset, after CDVD and fileXio.
@@ -1011,7 +1020,9 @@ void ensureCoreIoStackReady(void)
 		have_mc_rpc_ready = 1;
 	}
 
-	load_vmcman_module();
+	// FTP serves physical cards through MCMAN and never mounts VMCs.
+	if (!ftp)
+		load_vmcman_module();
 }
 //------------------------------
 //endfunc ensureCoreIoStackReady
